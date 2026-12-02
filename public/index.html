@@ -478,6 +478,7 @@
     width:100%;padding:10px 11px;border:1.5px solid var(--indigo);background:#fff;font-size:14px;outline:none;font-family:'Work Sans',sans-serif;
   }
   .field textarea{resize:vertical;min-height:70px;}
+  #checkoutModalOverlay .field:has(#phoneCountryCode) label,#checkoutModalOverlay .field:has(#addrPhone) label{font:600 14px 'Work Sans',sans-serif;text-transform:none;letter-spacing:0;color:var(--ink);}
   .field .hint{font-size:11.5px;color:#888;margin:-2px 0 6px;line-height:1.4;}
   .field-row{display:flex;gap:12px;}
   .field-row .field{flex:1;}
@@ -1041,7 +1042,8 @@
         <div class="field"><label>City</label><input type="text" id="addrCity" placeholder="London"></div>
         <div class="field"><label>Postcode</label><input type="text" id="addrPostcode" placeholder="E1 6AN"></div>
       </div>
-      <div class="field"><label>Phone number</label><input type="tel" id="addrPhone" placeholder="07123 456789"></div>
+      <div class="field"><label for="phoneCountryCode">Phone Country Code</label><select id="phoneCountryCode" aria-label="Phone Country Code"><option value="+44" selected>44 (UK)</option></select></div>
+      <div class="field"><label for="addrPhone">Phone Number</label><input type="tel" id="addrPhone" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="07123 456789" aria-describedby="checkoutError"></div>
       <div class="field" id="pointsPayField" style="display:none;">
         <label>Pay with points</label>
         <div class="points-pay-box">
@@ -2013,7 +2015,8 @@
     document.getElementById("usePointsToggle").checked = false;
     document.getElementById("pointsToUseInput").value = 0;
     document.getElementById("pointsPayControls").style.display = "none";
-    document.getElementById("addrPhone").value = (currentUser && currentUser.phone) || "";
+    const savedPhone=(currentUser && currentUser.phone)||"";
+    document.getElementById("addrPhone").value = savedPhone.replace(/^\+44\s?/,"0").replace(/^44(?=7\d{9}$)/,"0");
 
     try{
       const res = await fetch("/api/rewards/me");
@@ -2089,9 +2092,12 @@
     const line1 = document.getElementById("addrLine1").value.trim();
     const city = document.getElementById("addrCity").value.trim();
     const postcode = document.getElementById("addrPostcode").value.trim();
-    const phone = document.getElementById("addrPhone").value.trim();
+    const nationalPhone = document.getElementById("addrPhone").value.trim();
+    const phoneDigits=nationalPhone.replace(/[\s()-]/g,"");
     if(!line1 || !city || !postcode){ errEl.textContent = "Fill in your delivery address"; return; }
-    if(!phone){ errEl.textContent = "A phone number is required"; return; }
+    if(!phoneDigits){ errEl.textContent = "A phone number is required"; return; }
+    if(!/^07\d{9}$/.test(phoneDigits)){ errEl.textContent = "Enter a valid UK mobile number, such as 07123 456789"; return; }
+    const phone="+44"+phoneDigits.slice(1);
 
     const { pointsUsed, amountDue } = updateCheckoutSummary();
     const selectedPaymentMethod = document.querySelector('input[name="payMethod"]:checked').value;
@@ -2272,4 +2278,3 @@
 <script src="assets/cookie-consent.js" defer></script>
 </body>
 </html>
- 

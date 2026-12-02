@@ -289,13 +289,14 @@ async function step(name, fn) {
     testPointDebitFailure = false;
   });
 
-  await step("customer with no usable mobile number: order still succeeds, SMS recorded as skipped", async () => {
+  await step("invalid UK phone number is rejected before order creation", async () => {
     const before = twilio.calls.length;
+    const ordersBefore = store.orders.size;
     const r = await placeOrder({ phone: "0207 946 0958" });
-    assert.equal(r.status, 201);
+    assert.equal(r.status, 400);
+    assert.equal(store.orders.size, ordersBefore);
     await sleep(80);
     assert.equal(twilio.calls.length, before);
-    assert.equal(smsFor(r.json.order.id, "order_placed")[0].status, "skipped");
   });
 
   let failedOrder, failedRow;

@@ -18,6 +18,7 @@ const crypto = require("crypto");
 const path = require("path");
 const email = require("./email");
 const smsLib = require("./sms");
+const { normaliseUkCheckoutPhone } = require("./uk-phone");
 const { Pool } = require("pg");
 
 const db = new Pool({
@@ -1581,13 +1582,6 @@ async function calculateDeliveryFee(userId, subtotal) {
   return { fee: STANDARD_DELIVERY_FEE, reason: null };
 }
 
-// Basic phone validation: not empty, and a plausible international number
-// (digits, spaces, +, -, (, ) only, 7–20 chars) — deliberately loose so
-// legitimate international numbers aren't rejected.
-function isValidPhone(phone) {
-  return typeof phone === "string" && /^[0-9+\-() ]{7,20}$/.test(phone.trim());
-}
-
 // Read-only estimate the checkout UI calls live as the basket changes, so
 // the customer sees the correct delivery fee and free-delivery reason
 // *before* placing the order. Reuses calculateDeliveryFee exactly — the
@@ -1621,10 +1615,8 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     return res.status(400).json({ error: "A delivery address is required" });
   }
   if (items.length > 100) return res.status(400).json({ error: "Too many items in one order" });
-  const cleanPhone = typeof phone === "string" ? phone.trim() : "";
-  if (!isValidPhone(cleanPhone)) {
-    return res.status(400).json({ error: "A valid phone number is required" });
-  }
+  const cleanPhone = normaliseUkCheckoutPhone(phone);
+  if (!cleanPhone) return res.status(400).json({ error: "Enter a valid UK mobile number, such as 07123 456789" });
   if (paymentMethod === "card" && !stripe) {
     return res.status(400).json({ error: "Card payment isn't configured on this server yet. Please try again later." });
   }

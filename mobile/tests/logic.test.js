@@ -5,8 +5,11 @@ const label=s=>({awaiting_payment:'Awaiting payment',pending:'Order placed',proc
 const returned=url=>{const p=new URL(url);return{orderId:p.searchParams.get('order'),sessionId:p.searchParams.get('session_id'),cancelled:p.searchParams.get('paid')==='0'}};
 const methods=['card','points'];
 const fs=require('node:fs');const server=fs.readFileSync('../server.js','utf8');
+const ts=require('typescript');const Module=require('node:module');const path=require('node:path');
+const logicPath=path.resolve(__dirname,'../src/logic.ts');const logicModule=new Module(logicPath,module);logicModule.filename=logicPath;logicModule.paths=module.paths;logicModule._compile(ts.transpileModule(fs.readFileSync(logicPath,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,logicPath);const {toUkE164,ukNationalPhone}=logicModule.exports;
 test('basket total uses live catalogue prices and editable quantities',()=>assert.equal(subtotal([{productId:1,qty:2}],[{id:1,price:4.25}]),8.5));
 test('points reduce card amount and fully cover eligible orders',()=>{assert.equal(after(20,500,100),15);assert.equal(after(4,500,100),0)});
 test('mobile checkout offers card before points and API rejects COD',()=>{assert.deepEqual(methods,['card','points']);assert.equal(methods.includes('cod'),false);assert.match(server,/const PAYMENT_METHODS = new Set\(\["card",\s*"points"\]\)/);assert.match(server,/if \(!PAYMENT_METHODS\.has\(paymentMethod\)\) return res\.status\(400\)/)});
 test('payment return is only parsed for server verification; cancel remains unpaid',()=>{assert.deepEqual(returned('myshopswift://payment-result?order=abc&session_id=cs_1'),{orderId:'abc',sessionId:'cs_1',cancelled:false});assert.equal(returned('myshopswift://payment-result?order=abc&paid=0').cancelled,true)});
 test('order statuses have customer-friendly tracking labels',()=>{assert.equal(label('shipped'),'Your order is on the way');assert.equal(label('pending'),'Order placed');assert.equal(label('awaiting_payment'),'Awaiting payment')});
+test('mobile checkout validates UK mobile input and creates E.164 for the shared API',()=>{assert.equal(toUkE164('07123 456789'),'+447123456789');assert.equal(ukNationalPhone('+447123456789'),'07123456789');assert.equal(toUkE164('0207 946 0958'),null);assert.equal(toUkE164(''),null)});
