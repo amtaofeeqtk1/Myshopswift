@@ -182,6 +182,15 @@
   }
   .stall-row:last-child{border-bottom:none;}
   .stall-row .price{font-family:'IBM Plex Mono',monospace;font-weight:500;color:var(--green);}
+  .hero-stallboard[hidden]{display:none;}
+  button.stall-row{width:100%;background:none;border:0;border-bottom:1px solid var(--line);font:inherit;color:inherit;text-align:left;cursor:pointer;gap:14px;transition:background .15s;}
+  button.stall-row:last-child{border-bottom:none;}
+  button.stall-row:hover .stall-name,button.stall-row:focus-visible .stall-name{text-decoration:underline;text-underline-offset:3px;}
+  button.stall-row:focus-visible{outline:2px solid var(--ochre);outline-offset:2px;}
+  .stall-name{min-width:0;}
+  .stall-row.is-soldout .stall-name{color:#8a93a5;}
+  .stall-row.is-soldout .price{color:#8a93a5;text-decoration:line-through;}
+  .stall-soldout{font-family:'IBM Plex Mono',monospace;font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--rust);margin-left:8px;white-space:nowrap;}
 
   /* ---- Brand Flyers carousel ---- */
   .flyer-carousel-section{padding:44px 0 8px;}
@@ -337,14 +346,20 @@
   }
   .nl-inner h3{font-size:19px;}
   .nl-inner p{font-size:13.5px;margin-top:4px;color:#555;}
-  .nl-form{display:flex;gap:0;flex:1;max-width:380px;}
-  .nl-form input{
+  .nl-form{display:flex;flex-direction:column;gap:8px;flex:1;max-width:380px;}
+  .nl-input-row{display:flex;gap:0;}
+  .nl-form input[type="email"]{
     flex:1;padding:12px 14px;border:1.5px solid var(--indigo);border-right:none;
     font-size:13.5px;outline:none;font-family:'Work Sans',sans-serif;
   }
-  .nl-form button{
+  .nl-input-row button{
     background:var(--rust);color:#fff;border:none;padding:0 20px;font-size:13px;font-weight:600;
   }
+  .nl-consent{display:flex;align-items:flex-start;gap:8px;font-size:11.5px;line-height:1.5;color:#555;}
+  .nl-consent input{margin-top:3px;flex:0 0 auto;}
+  .nl-consent a{color:var(--indigo);text-decoration:underline;}
+  .nl-message{font-size:12.5px;line-height:1.45;margin:0;min-height:1.2em;color:var(--green);}
+  .nl-message.error{color:var(--rust);}
 
   /* ---- Footer ---- */
   footer{background:var(--indigo);color:rgba(247,242,231,.8);}
@@ -600,6 +615,7 @@
 
 </style>
 <link rel="stylesheet" href="assets/ai-assistant.css">
+<link rel="stylesheet" href="assets/clubcard.css">
 </head>
 <body>
 
@@ -650,13 +666,7 @@
         <p class="lede">MyShopSwift brings the whole shop to your phone, delivered fast across the UK.</p>
      
       </div>
-      <div class="hero-stallboard">
-        <div class="stall-row"><span>Ground Crayfish, 200g</span><span class="price mono">£4.50</span></div>
-        <div class="stall-row"><span>Titus Fish, pack of 3</span><span class="price mono">£8.99</span></div>
-        <div class="stall-row"><span>10,000mAh Power Bank</span><span class="price mono">£17.99</span></div>
-        <div class="stall-row"><span>Local Rice, 5kg</span><span class="price mono">£12.50</span></div>
-        <div class="stall-row"><span>Bluetooth Earbuds</span><span class="price mono">£14.99</span></div>
-      </div>
+      <div class="hero-stallboard" id="fastPicksBoard" hidden aria-label="Today's Fast Picks"></div>
     </div>
   </section>
 
@@ -737,11 +747,12 @@
     <div class="nl-inner">
       <div>
         <h3>Get 5% off your first order</h3>
-        <p>Weekly restock alerts and new arrivals — including new gadgets.</p>
+        <p>Weekly restock alerts and new arrivals.</p>
       </div>
       <form class="nl-form" id="nlForm">
-        <input type="email" required placeholder="your@email.com">
-        <button type="submit">Subscribe</button>
+        <div class="nl-input-row"><input type="email" id="nlEmail" required maxlength="254" autocomplete="email" placeholder="your@email.com"><button type="submit">Subscribe</button></div>
+        <label class="nl-consent"><input type="checkbox" id="nlConsent" required><span>I agree to receive promotional emails from MyShopSwift. I can unsubscribe at any time. See our <a href="privacy.html">Privacy Policy</a>.</span></label>
+        <p class="nl-message" id="nlMessage" role="status" aria-live="polite"></p>
       </form>
     </div>
   </div>
@@ -900,6 +911,7 @@
       <div class="auth-tabs">
         <button class="auth-tab active" data-account-tab="orders" type="button">Orders</button>
         <button class="auth-tab" data-account-tab="addresses" type="button">Addresses</button>
+        <button class="auth-tab" data-account-tab="clubcard" type="button">Clubcard</button>
         <button class="auth-tab" data-account-tab="rewards" type="button">Rewards</button>
       </div>
 
@@ -920,6 +932,7 @@
         <label><input type="checkbox" id="savedDefault"> Set as default address</label>
         <p class="form-error" id="savedAddressError"></p><button class="btn btn-primary" id="saveAddressBtn" type="button">Save address</button>
       </div>
+      <div id="accountClubcardPanel" style="display:none;"></div>
       <div id="accountRewardsPanel" style="display:none;">
         <div class="rewards-stats">
           <div class="rewards-stat"><span class="rewards-stat-value" id="rwPoints">0</span><span class="rewards-stat-label">Points</span></div>
@@ -1044,6 +1057,7 @@
       </div>
       <div class="field"><label for="phoneCountryCode">Phone Country Code</label><select id="phoneCountryCode" aria-label="Phone Country Code"><option value="+44" selected>44 (UK)</option></select></div>
       <div class="field"><label for="addrPhone">Phone Number</label><input type="tel" id="addrPhone" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="07123 456789" aria-describedby="checkoutError"></div>
+      <div class="field"><label for="newsletterCouponCode">5% first-order offer</label><div class="field-row"><input type="text" id="newsletterCouponCode" maxlength="40" placeholder="Enter your offer code"><button type="button" class="btn btn-outline" id="applyNewsletterCoupon">Apply</button></div><div class="hint" id="newsletterCouponMessage" role="status" aria-live="polite"></div></div>
       <div class="field" id="pointsPayField" style="display:none;">
         <label>Pay with points</label>
         <div class="points-pay-box">
@@ -1101,6 +1115,8 @@
 
 <script src="assets/cdn-image.js"></script>
 <script src="assets/whatsapp.js"></script>
+<script src="assets/qr.js"></script>
+<script src="assets/clubcard.js"></script>
 <script>
 (function(){
   // ---------- Data ----------
@@ -1341,7 +1357,24 @@
       const unavailable=unavailableCartProducts();if(unavailable.length&&checkoutOverlay.classList.contains("active"))document.getElementById("checkoutError").textContent=`${unavailable.join(", ")} ${unavailable.length===1?"is":"are"} sold out. Close checkout and remove ${unavailable.length===1?"this item":"these items"} from your basket.`;
     }catch(_){/* Existing catalogue remains usable; the order endpoint rechecks availability. */}
   }
-  if(typeof EventSource!=="undefined"){const availabilityStream=new EventSource("/api/products/availability-stream");availabilityStream.addEventListener("catalogue-updated",refreshLiveCatalogue);}
+  if(typeof EventSource!=="undefined"){const availabilityStream=new EventSource("/api/products/availability-stream");availabilityStream.addEventListener("catalogue-updated",refreshLiveCatalogue);availabilityStream.addEventListener("fast-picks-updated",loadFastPicks);}
+  // ---- Today's Fast Picks: the admin-curated list from /api/fast-picks (same data the mobile app shows) ----
+  const fastPicksBoard=document.getElementById("fastPicksBoard");let fastPicksTimer=null;
+  function renderFastPicks(picks){
+    if(!picks.length){fastPicksBoard.hidden=true;fastPicksBoard.innerHTML="";return;}
+    fastPicksBoard.innerHTML=picks.map(p=>`<button type="button" class="stall-row${p.available?"":" is-soldout"}" data-pick="${Number(p.productId)}"><span class="stall-name">${escapeHtml(p.name)}${p.available?"":'<span class="stall-soldout">Sold out</span>'}</span><span class="price mono">£${Number(p.price).toFixed(2)}</span></button>`).join("");
+    fastPicksBoard.hidden=false;
+  }
+  async function loadFastPicks(){
+    try{
+      const r=await fetch("/api/fast-picks",{cache:"no-store"});if(!r.ok)return; /* keep whatever is already showing */
+      const d=await r.json();if(!Array.isArray(d.picks))return;renderFastPicks(d.picks);
+      clearTimeout(fastPicksTimer);
+      if(d.nextChangeAt){const wait=new Date(d.nextChangeAt)-new Date(d.serverTime);if(wait>0)fastPicksTimer=setTimeout(loadFastPicks,Math.min(wait+1500,2147000000));} /* a scheduled pick appears/expires right on time */
+    }catch(_){/* offline: leave the last good list */}
+  }
+  fastPicksBoard.addEventListener("click",e=>{const b=e.target.closest("[data-pick]");if(b)openProductOptions(Number(b.dataset.pick));});
+  loadFastPicks();setInterval(loadFastPicks,60000);document.addEventListener("visibilitychange",()=>{if(!document.hidden)loadFastPicks();});
   document.getElementById("backToCategories").addEventListener("click",()=>{document.getElementById("allProducts").style.display="none";history.replaceState(null,"",location.pathname);document.getElementById("catGrid").closest(".section").scrollIntoView({behavior:"smooth"});});
   function filterAndScroll(catName){
     document.getElementById("allProducts").style.display="block"; renderAll(catName);
@@ -1659,10 +1692,22 @@
     openCheckoutModal();
   });
 
-  document.getElementById("nlForm").addEventListener("submit", e=>{
+  document.getElementById("nlForm").addEventListener("submit", async e=>{
     e.preventDefault();
-    showToast("Subscribed! Watch your inbox for 5% off");
-    e.target.reset();
+    const form=e.currentTarget,button=form.querySelector('button[type="submit"]'),message=document.getElementById("nlMessage");
+    const email=document.getElementById("nlEmail").value.trim();
+    message.classList.remove("error");message.textContent="";
+    if(!document.getElementById("nlConsent").checked){message.textContent="Please agree to receive marketing emails to subscribe.";message.classList.add("error");return;}
+    button.disabled=true;button.textContent="Subscribing…";
+    try{
+      const res=await fetch("/api/newsletter/subscribe",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({email,consent:true})});
+      const data=await res.json().catch(()=>({}));
+      if(!res.ok){message.textContent=data.error||"Could not subscribe. Please try again.";message.classList.add("error");return;}
+      message.textContent=data.message||"Thanks for subscribing. Check your inbox for your 5% first-order offer.";
+      if(data.alreadySubscribed) message.textContent="This email is already subscribed.";
+      if(!data.alreadySubscribed)form.reset();
+    }catch(_){message.textContent="Network error — please try again.";message.classList.add("error");}
+    finally{button.disabled=false;button.textContent="Subscribe";}
   });
 
   // ---------- Accounts ----------
@@ -1678,7 +1723,7 @@
       document.getElementById("loginForm").style.display = "flex";
     }
   }
-  function closeAccountModal(){ accountOverlay.classList.remove("active"); }
+  function closeAccountModal(){ accountOverlay.classList.remove("active"); if(window.MswClubcard) MswClubcard.close(); }
   document.getElementById("accountToggle").addEventListener("click", openAccountModal);
   document.querySelectorAll("[data-close-account]").forEach(el=>el.addEventListener("click", closeAccountModal));
   accountOverlay.addEventListener("click", e=>{ if(e.target===accountOverlay) closeAccountModal(); });
@@ -1748,10 +1793,12 @@
     tab.addEventListener("click", ()=>{
       document.querySelectorAll("[data-account-tab]").forEach(t=>t.classList.remove("active"));
       tab.classList.add("active");
-      const showRewards = tab.dataset.accountTab === "rewards", showAddresses=tab.dataset.accountTab==="addresses";
-      document.getElementById("accountOrdersPanel").style.display = !showRewards&&!showAddresses ? "block" : "none";
+      const showRewards = tab.dataset.accountTab === "rewards", showAddresses=tab.dataset.accountTab==="addresses", showClubcard=tab.dataset.accountTab==="clubcard";
+      document.getElementById("accountOrdersPanel").style.display = !showRewards&&!showAddresses&&!showClubcard ? "block" : "none";
       document.getElementById("accountRewardsPanel").style.display = showRewards ? "block" : "none";
       document.getElementById("accountAddressesPanel").style.display = showAddresses ? "block" : "none";
+      document.getElementById("accountClubcardPanel").style.display = showClubcard ? "block" : "none";
+      if(window.MswClubcard){ if(showClubcard) MswClubcard.open(document.getElementById("accountClubcardPanel")); else MswClubcard.close(); }
       if(showRewards) loadRewards(); if(showAddresses) loadSavedAddresses();
     });
   });
@@ -1835,7 +1882,8 @@
   });
 
   function refreshAccountUI(){
-  
+    // A different customer (or none) must never see the previous customer's Clubcard.
+    if(window.MswClubcard) MswClubcard.reset(currentUser ? currentUser.id : null);
     const accountLabel = document.getElementById("accountLabel");
     if(currentUser){
       accountLabel.textContent = currentUser.name.split(" ")[0];
@@ -1855,7 +1903,7 @@
 
   function orderStatusLabel(status){return ({pending:"Order placed",awaiting_payment:"Awaiting payment",processing:"Processing",shipped:"Your order is on the way",delivered:"Delivered",cancelled:"Cancelled"})[status]||status.replaceAll("_"," ");}
   function orderTimeline(status){if(status==="cancelled")return [{label:"Order placed",done:true},{label:"Cancelled",current:true}];let steps=status==="awaiting_payment"?["Order placed","Awaiting payment"]:status==="pending"?["Order placed"]:["Order placed","Processing"];if(status==="shipped"||status==="delivered")steps.push("Dispatched","Your order is on the way");if(status==="delivered")steps.push("Delivered");return steps.map((label,index)=>({label,done:index<steps.length-1,current:index===steps.length-1}));}
-  function renderOrderDetails(o,panel){const status=o.status||"pending",paymentStatus=status==="awaiting_payment"?"Awaiting payment":o.paymentMethod==="cod"?"Pay on delivery":status==="cancelled"?"Payment status unavailable":"Paid/confirmed",address=o.address||{};const items=(o.items||[]).map(i=>{const product=PRODUCTS.find(p=>String(p.id)===String(i.productId)),image=product&&product.image?`<img src="${escapeHtml(cdnImg(product.image,160))}" alt="${escapeHtml(i.name)}" loading="lazy">`:"";return `<div class="order-detail-item">${image}<div><strong>${escapeHtml(i.name)}</strong><small>Qty ${Number(i.qty)||0} · ${fmt(i.price)} each${i.brand?" · "+escapeHtml(i.brand):""}</small>${i.note?`<small>Item note: ${escapeHtml(i.note)}</small>`:""}</div><b>${fmt((Number(i.price)||0)*(Number(i.qty)||0))}</b></div>`}).join("");panel.innerHTML=`<div class="order-detail-heading"><strong>Order ${window.MSSWhatsApp.ref(o.id)}</strong><a href="track-order.html?order=${encodeURIComponent(o.id)}">Open full tracking page</a></div><div class="order-detail-grid"><section><h4>Order progress</h4><ol class="order-timeline">${orderTimeline(status).map(step=>`<li class="${step.done?"done":""} ${step.current?"current":""}"><span>${step.done?"✓":""}</span>${step.label}</li>`).join("")}</ol><p><b>Placed:</b> ${new Date(o.createdAt).toLocaleString("en-GB")}</p><p><b>Payment:</b> ${escapeHtml(o.paymentMethod==="card"?"Card":o.paymentMethod==="points"?"Reward points":"Pay on delivery")} · ${escapeHtml(paymentStatus)}</p>${o.orderNote?`<p><b>Order note:</b> ${escapeHtml(o.orderNote)}</p>`:""}</section><section><h4>Delivery address</h4><p>${escapeHtml(o.customerName||currentUser?.name||"")}<br>${escapeHtml(o.phone||"")}<br>${escapeHtml([address.line1,address.line2,address.city,address.county,address.postcode,address.country].filter(Boolean).join(", "))}</p></section></div><h4>Items</h4>${items||"<p>No item details are available for this order.</p>"}<div class="order-detail-totals"><span>Subtotal</span><b>${fmt(o.subtotal??o.total)}</b><span>Delivery</span><b>${Number(o.deliveryFee||0)===0?"Free":fmt(o.deliveryFee)}</b>${Number(o.pointsValue)>0?`<span>Points used (${Number(o.pointsUsed)||0})</span><b>−${fmt(o.pointsValue)}</b>`:""}<strong>Order total</strong><strong>${fmt(o.total)}</strong>${Number(o.amountDue??o.total)<Number(o.total)?`<strong>Amount due</strong><strong>${fmt(o.amountDue)}</strong>`:""}</div>`;}
+  function renderOrderDetails(o,panel){const status=o.status||"pending",paymentStatus=status==="awaiting_payment"?"Awaiting payment":o.paymentMethod==="cod"?"Pay on delivery":status==="cancelled"?"Payment status unavailable":"Paid/confirmed",address=o.address||{};const items=(o.items||[]).map(i=>{const product=PRODUCTS.find(p=>String(p.id)===String(i.productId)),image=product&&product.image?`<img src="${escapeHtml(cdnImg(product.image,160))}" alt="${escapeHtml(i.name)}" loading="lazy">`:"";return `<div class="order-detail-item">${image}<div><strong>${escapeHtml(i.name)}</strong><small>Qty ${Number(i.qty)||0} · ${fmt(i.price)} each${i.brand?" · "+escapeHtml(i.brand):""}</small>${i.note?`<small>Item note: ${escapeHtml(i.note)}</small>`:""}</div><b>${fmt((Number(i.price)||0)*(Number(i.qty)||0))}</b></div>`}).join("");panel.innerHTML=`<div class="order-detail-heading"><strong>Order ${window.MSSWhatsApp.ref(o.id)}</strong><a href="track-order.html?order=${encodeURIComponent(o.id)}">Open full tracking page</a></div><div class="order-detail-grid"><section><h4>Order progress</h4><ol class="order-timeline">${orderTimeline(status).map(step=>`<li class="${step.done?"done":""} ${step.current?"current":""}"><span>${step.done?"✓":""}</span>${step.label}</li>`).join("")}</ol><p><b>Placed:</b> ${new Date(o.createdAt).toLocaleString("en-GB")}</p><p><b>Payment:</b> ${escapeHtml(o.paymentMethod==="card"?"Card":o.paymentMethod==="points"?"Reward points":"Pay on delivery")} · ${escapeHtml(paymentStatus)}</p>${o.orderNote?`<p><b>Order note:</b> ${escapeHtml(o.orderNote)}</p>`:""}</section><section><h4>Delivery address</h4><p>${escapeHtml(o.customerName||currentUser?.name||"")}<br>${escapeHtml(o.phone||"")}<br>${escapeHtml([address.line1,address.line2,address.city,address.county,address.postcode,address.country].filter(Boolean).join(", "))}</p></section></div><h4>Items</h4>${items||"<p>No item details are available for this order.</p>"}<div class="order-detail-totals"><span>Subtotal</span><b>${fmt(o.subtotal??o.total)}</b>${Number(o.newsletterDiscount)>0?`<span>Newsletter offer${o.newsletterCouponCode?` (${escapeHtml(o.newsletterCouponCode)})`:""}</span><b>−${fmt(o.newsletterDiscount)}</b>`:""}<span>Delivery</span><b>${Number(o.deliveryFee||0)===0?"Free":fmt(o.deliveryFee)}</b>${Number(o.pointsValue)>0?`<span>Points used (${Number(o.pointsUsed)||0})</span><b>−${fmt(o.pointsValue)}</b>`:""}<strong>Order total</strong><strong>${fmt(o.total)}</strong>${Number(o.amountDue??o.total)<Number(o.total)?`<strong>Amount due</strong><strong>${fmt(o.amountDue)}</strong>`:""}</div>`;}
   document.getElementById("myOrders").addEventListener("click",e=>{const b=e.target.closest(".order-details-toggle");if(!b)return;const panel=document.getElementById("details-"+CSS.escape(b.dataset.details));if(panel){const open=panel.hidden;panel.hidden=!open;b.setAttribute("aria-expanded",String(open));if(open){const order=(window.__myOrders||[]).find(o=>String(o.id)===String(b.dataset.details));if(order)renderOrderDetails(order,panel);}}});
   async function loadMyOrders(){
     const box = document.getElementById("myOrders");
@@ -1949,6 +1997,8 @@
   // server.js) — this is fetched once per checkout-modal open purely for
   // display; the order-creation request recalculates it authoritatively.
   let checkoutDelivery = { fee: 5.99, reason: null };
+  let checkoutOfferValid = false;
+  let checkoutOfferCode = "";
 
   function checkoutCartTotal(){
     let total = 0;
@@ -1963,7 +2013,8 @@
   function updateCheckoutSummary(){
     const subtotal = checkoutCartTotal();
     const deliveryFee = checkoutDelivery.fee;
-    const grandTotal = Math.round((subtotal + deliveryFee) * 100) / 100;
+    const offerDiscount = checkoutOfferValid ? Math.round(subtotal * 0.05 * 100) / 100 : 0;
+    const grandTotal = Math.round((subtotal - offerDiscount + deliveryFee) * 100) / 100;
     const toggle = document.getElementById("usePointsToggle");
     const input = document.getElementById("pointsToUseInput");
     let pointsUsed = 0;
@@ -1988,6 +2039,7 @@
 
     const rows = [
       `<span>Product subtotal</span><span>${fmt(subtotal)}</span>`,
+      ...(offerDiscount ? [`<span>Newsletter 5% offer</span><span>-${fmt(offerDiscount)}</span>`] : []),
       `<span>Delivery</span><span>${deliveryDisplay}</span>`
     ];
     if(pointsUsed > 0){
@@ -2005,7 +2057,7 @@
       payMethodField.style.display = "";
       hint.style.display = "none";
     }
-    return { subtotal, deliveryFee, total: grandTotal, pointsUsed, pointsValue, amountDue };
+    return { subtotal, deliveryFee, total: grandTotal, pointsUsed, pointsValue, amountDue, offerDiscount };
   }
 
   async function openCheckoutModal(){
@@ -2017,6 +2069,7 @@
     document.getElementById("pointsPayControls").style.display = "none";
     const savedPhone=(currentUser && currentUser.phone)||"";
     document.getElementById("addrPhone").value = savedPhone.replace(/^\+44\s?/,"0").replace(/^44(?=7\d{9}$)/,"0");
+    checkoutOfferValid=false;checkoutOfferCode="";document.getElementById("newsletterCouponCode").value="";document.getElementById("newsletterCouponMessage").textContent="";
 
     try{
       const res = await fetch("/api/rewards/me");
@@ -2077,6 +2130,16 @@
     updateCheckoutSummary();
   });
   document.getElementById("pointsToUseInput").addEventListener("input", updateCheckoutSummary);
+  document.getElementById("applyNewsletterCoupon").addEventListener("click",async()=>{
+    const input=document.getElementById("newsletterCouponCode"),message=document.getElementById("newsletterCouponMessage"),code=input.value.trim().toUpperCase();
+    message.textContent="";checkoutOfferValid=false;checkoutOfferCode="";
+    if(!code){message.textContent="Enter the code from your newsletter email.";updateCheckoutSummary();return;}
+    try{const res=await fetch("/api/newsletter/validate-offer",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({code})});const data=await res.json();if(!res.ok){message.textContent=data.error||"This offer code cannot be applied.";message.style.color="var(--rust)";updateCheckoutSummary();return;}checkoutOfferValid=true;checkoutOfferCode=code;message.textContent="Your 5% first-order offer has been applied.";message.style.color="var(--green)";updateCheckoutSummary();}
+    catch(_){message.textContent="Could not validate the offer. Please retry.";message.style.color="var(--rust)";updateCheckoutSummary();}
+  });
+  document.getElementById("newsletterCouponCode").addEventListener("input",()=>{
+    if(checkoutOfferValid){checkoutOfferValid=false;checkoutOfferCode="";document.getElementById("newsletterCouponMessage").textContent="Offer code changed. Apply it again to validate.";updateCheckoutSummary();}
+  });
   document.getElementById("useMaxPointsBtn").addEventListener("click", ()=>{
     const total = checkoutCartTotal();
     const maxUseful = Math.ceil(total * (checkoutRewards.voucherPointsPerPound || 10));
@@ -2121,7 +2184,7 @@
     try{
       const res = await fetch("/api/orders", {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ items, paymentMethod, address: { line1, city, postcode }, phone, orderNote, pointsToUse: pointsUsed })
+        body: JSON.stringify({ items, paymentMethod, address: { line1, city, postcode }, phone, orderNote, pointsToUse: pointsUsed, newsletterCouponCode: checkoutOfferValid ? checkoutOfferCode : "" })
       });
       const data = await res.json();
       if(!res.ok){ errEl.textContent = data.error || "Could not place order"; return; }
@@ -2177,6 +2240,7 @@
         }
       }catch(e){ /* leave the order as-is; admin can still see its real status */ }
     } else if(paid === "0"){
+      try{await fetch(`/api/orders/${encodeURIComponent(orderId)}/cancel-card-checkout`,{method:"POST"});}catch(_){/* The pending order remains available to the admin if the request cannot reach the server. */}
       showToast("Checkout was cancelled");
     }
 

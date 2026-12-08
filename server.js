@@ -19,6 +19,7 @@ const path = require("path");
 const email = require("./email");
 const smsLib = require("./sms");
 const { normaliseUkCheckoutPhone } = require("./uk-phone");
+const { createNewsletter } = require("./newsletter");
 const { Pool } = require("pg");
 
 const db = new Pool({
@@ -33,6 +34,12 @@ const db = new Pool({
 // alongside the other requires above.
 const notifications = require("./notifications")(db);
 const rewards = require("./rewards")(db);
+// Clubcard (digital membership card) is an identity layer on top of the rewards
+// system above — it never stores points itself. See clubcard.js.
+const clubcard = require("./clubcard")({ db, rewards });
+// Today's Fast Picks: an admin-curated, schedulable list of existing catalogue
+// products shared by the website and the mobile app. See fast-picks.js.
+const fastPicks = require("./fast-picks")({ db, broadcast: (name, payload) => broadcastEvent(name, payload) });
 // Image storage: new uploads go to Cloudinary (cloudinary.js / image-store.js);
 // PostgreSQL only keeps references and metadata for them.
 const imageStore = require("./image-store")({ db });
@@ -50,8 +57,22 @@ db.query("SELECT NOW()")
     console.log("PostgreSQL database connected");
     return Promise.all([
       orderSms.ensureSchema(),      // creates sms_notifications if missing; never throws
-      imageStore.ensureSchema()     // creates image_assets / image_migrations (+ flyer columns) if missing; never throws
+      imageStore.ensureSchema(),    // creates image_assets / image_migrations (+ flyer columns) if missing
+      newsletter.ensureSchema(),
+      rewards.ensureSchema(),       // creates rewards_order_processing if missing; never throws
+      orderPayments.ensureSchema().catch(error => console.error("[payments] Could not create order_payment_confirmations:", error.message))
     ]);
+  })
+  .then(async () => {
+    // Clubcard: create tables if missing, then give every existing customer
+    // without a card one. Idempotent; reward balances are never touched.
+    // Fast Picks first, so a Clubcard problem can never keep it offline (and vice versa).
+    const picksSchema = await fastPicks.ensureSchema();
+    if (picksSchema.ok) console.log(`[fast-picks] Ready (timezone ${fastPicks.timezone()})`);
+    const schema = await clubcard.ensureSchema();
+    if (!schema.ok) return;
+    const stats = await clubcard.backfillMissing();
+    if (stats.missing) console.log(`[clubcard] Backfill: ${stats.created} card(s) created for ${stats.missing} customer(s) without one${stats.failed ? `, ${stats.failed} failed` : ""}${stats.skipped ? ` (${stats.skipped})` : ""}`);
   })
   .catch(err => console.error("PostgreSQL connection failed:", err.message));
 
@@ -63,6 +84,23 @@ process.on("unhandledRejection", reason => {
 
 
 const app = express();
+
+// Express 4 does not forward a rejected promise from an async route handler: an await outside a
+// try/catch left the request hanging until the client timed out. This hands such rejections to the
+// error handler at the bottom of this file (a clean JSON 500) instead. Handlers that already
+// catch their own errors behave exactly as before.
+{
+  const Layer = require("express/lib/router/layer");
+  Layer.prototype.handle_request = function handleRequest(req, res, next) {
+    const fn = this.handle;
+    if (fn.length > 3) return next(); // error-handling middleware is not part of the normal chain
+    try {
+      const result = fn(req, res, next);
+      if (result && typeof result.catch === "function") result.catch(next);
+    } catch (err) { next(err); }
+  };
+}
+
 const PORT = process.env.PORT || 3000;
 const ADMIN_EMAIL = process.env.ADMIN_EMAIL || "";
 const STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || "";
@@ -75,7 +113,20 @@ const IS_PRODUCTION = process.env.NODE_ENV === "production";
 // break the per-IP admin rate limiting below.
 app.set("trust proxy", 1);
 
+// Baseline browser protections for every response (pages, API and images). Deliberately small:
+// no Content-Security-Policy here, because the storefront and dashboard rely on inline scripts.
+app.use((req, res, next) => {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "SAMEORIGIN");   // the admin dashboard cannot be framed by another site
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  next();
+});
+
 const stripe = STRIPE_SECRET_KEY ? require("stripe")(STRIPE_SECRET_KEY) : null;
+
+// Payment verification before delivery (see order-payments.js). Reads `stripe`
+// at call time, so it always sees the client configured above.
+const orderPayments = require("./order-payments")({ db, getStripe: () => stripe });
 
 // products.json, users.json, orders.json, password-resets.json, and
 // contact-messages.json are no longer read or written anywhere in this
@@ -83,6 +134,12 @@ const stripe = STRIPE_SECRET_KEY ? require("stripe")(STRIPE_SECRET_KEY) : null;
 // deliberately removed rather than left dangling, so nothing here
 // misleadingly implies JSON is still authoritative for any of them.
 const CONTACT_INBOX_EMAIL = process.env.CONTACT_INBOX_EMAIL || process.env.SMTP_USER || "";
+const newsletter = createNewsletter({
+  db, mailer: email, publicUrl: PUBLIC_URL, contactEmail: CONTACT_INBOX_EMAIL,
+  adminEmail: ADMIN_EMAIL, deliveryWebhookSecret: process.env.NEWSLETTER_DELIVERY_WEBHOOK_SECRET || "",
+  sendRateMs: Number(process.env.NEWSLETTER_SEND_INTERVAL_MS || 1000),
+  retryLimit: Number(process.env.NEWSLETTER_RETRY_LIMIT || 3)
+});
 
 if (!stripe) {
   console.warn("NOTE: STRIPE_SECRET_KEY not set — card payments are disabled.");
@@ -126,38 +183,10 @@ app.post("/api/stripe-webhook", express.raw({ type: "application/json" }), async
         const order = await getOrderById(orderId);
 
         if (order && order.status === "awaiting_payment") {
-          order.status = "pending";
-
-          // Deduct points if used
-          if (order.pointsUsed > 0 && !order.pointsDeducted) {
-            const account = await rewards.getOrCreateAccount(order.userId);
-            if (account.pointsBalance >= order.pointsUsed) {
-              const tx = await rewards.awardPoints({
-                userId: order.userId,
-                type: "payment",
-                points: -order.pointsUsed,
-                reason: `Used as payment for order ${order.id.slice(0, 8)}`,
-                orderId: order.id,
-                refId: `payment:${order.id}`
-              });
-              if (tx && !tx.error) order.pointsDeducted = true;
-            } else {
-              // No points_issue column exists on the real orders table —
-              // this can't be persisted the way the old JSON version did.
-              // Logged here for manual admin follow-up instead.
-              console.warn(`[orders] Order ${order.id}: insufficient points balance at payment confirmation`);
-            }
-          }
-
-          await updateOrderAfterPaymentConfirmation(order.id, {
-            status: order.status,
-            pointsDeducted: order.pointsDeducted
-          });
+          await finalizeVerifiedCardPayment(order, session.id, "webhook");
           console.log(`Order ${orderId} confirmed via webhook`);
-          notifyNewOrder(order);
-          sendPaymentConfirmedEmailOnce(order);
-          orderSms.notify(order, "payment_confirmed"); // verified by the signed Stripe event above
         } else if (order && order.status === "cancelled") {
+          await orderPayments.recordConfirmation(order.id, "webhook", session.id);
           // Customer paid for an order that was cancelled meanwhile. Nothing is
           // changed or sent to the customer, but it must not go unnoticed.
           console.warn(`[webhook] CRITICAL: payment received for CANCELLED order ${order.id.slice(0, 8)} — refund or reinstate it manually in Stripe/admin`);
@@ -168,6 +197,21 @@ app.post("/api/stripe-webhook", express.raw({ type: "application/json" }), async
         // paid order could stay "awaiting_payment" forever after a transient
         // database error. A 5xx makes Stripe retry; everything above is
         // idempotent, so a retry is safe.
+        return res.status(500).send("Webhook processing failed");
+      }
+    }
+  } else if (event.type === "checkout.session.expired") {
+    const orderId = event.data.object.metadata?.orderId;
+    if (orderId) {
+      try {
+        const order = await getOrderById(orderId);
+        if (order && order.status === "awaiting_payment") {
+          await setOrderStatus(order.id, "cancelled");
+          if (order.newsletterCouponCode) await newsletter.releaseCoupon(order.id);
+          console.log("Expired card checkout closed for order " + order.id.slice(0, 8));
+        }
+      } catch (error) {
+        console.error("[webhook] Failed to close expired checkout:", error.code || "database_error");
         return res.status(500).send("Webhook processing failed");
       }
     }
@@ -400,6 +444,9 @@ async function requireAdmin(req, res, next) {
   }
 }
 
+// Newsletter admin endpoints share the existing cookie-based admin auth.
+newsletter.mount(app, { requireAdmin, requireAuth });
+
 // ---------- Admin rate limiting ----------
 // Simple in-memory sliding-window limiter — no new dependency needed, and
 // this single-instance app doesn't need attempts to survive a restart.
@@ -593,6 +640,8 @@ function rowToOrder(row) {
     phone: row.phone || "",
     items: row.items,
     subtotal: row.subtotal !== null && row.subtotal !== undefined ? Number(row.subtotal) : Number(row.total),
+    newsletterDiscount: Number(row.newsletter_discount || 0),
+    newsletterCouponCode: row.newsletter_coupon_code || "",
     deliveryFee: row.delivery_fee !== null && row.delivery_fee !== undefined ? Number(row.delivery_fee) : 0,
     deliveryFreeReason: row.delivery_free_reason || null,
     total: Number(row.total),
@@ -616,14 +665,15 @@ async function insertOrder(order, queryable = db) {
       id, user_id, customer_name, customer_email, phone, items, subtotal,
       delivery_fee, delivery_free_reason, total,
       points_used, points_value, amount_due, points_deducted,
-      payment_method, address, order_note, status, created_at
-    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
+      payment_method, address, order_note, status, created_at, newsletter_discount, newsletter_coupon_code
+    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21)`,
     [
       order.id, order.userId, order.customerName, order.customerEmail, order.phone || "",
       JSON.stringify(order.items), order.subtotal, order.deliveryFee, order.deliveryFreeReason,
       order.total, order.pointsUsed, order.pointsValue,
       order.amountDue, order.pointsDeducted, order.paymentMethod,
-      JSON.stringify(order.address), order.orderNote, order.status, order.createdAt
+      JSON.stringify(order.address), order.orderNote, order.status, order.createdAt,
+      order.newsletterDiscount || 0, order.newsletterCouponCode || null
     ]
   );
 }
@@ -636,6 +686,21 @@ async function insertOrderIfProductsAvailable(order) {
   const client = await db.connect();
   try {
     await client.query("BEGIN");
+    if (order.newsletterCouponCode) {
+      const coupon = await client.query(`SELECT s.id,s.coupon_redeemed_order_id FROM newsletter_subscribers s
+        WHERE s.first_order_coupon_code=$1 AND s.email=LOWER($2) AND s.status='active' AND s.consent_at IS NOT NULL
+          AND NOT EXISTS(SELECT 1 FROM newsletter_suppressions x WHERE x.email=s.email) FOR UPDATE`,
+      [order.newsletterCouponCode, order.customerEmail]);
+      if (!coupon.rows[0] || coupon.rows[0].coupon_redeemed_order_id) {
+        await client.query("ROLLBACK");
+        return { unavailableProduct: null, couponError: "That offer code is invalid, already used, or not eligible for this account" };
+      }
+      const prior = await client.query(`SELECT 1 FROM orders WHERE user_id=$1 AND status<>'cancelled' LIMIT 1`, [order.userId]);
+      if (prior.rows.length) {
+        await client.query("ROLLBACK");
+        return { unavailableProduct: null, couponError: "The 5% offer is only valid on your first order" };
+      }
+    }
     const ids = [...new Set(order.items.map(item => Number(item.productId)))].sort((a,b)=>a-b);
     const result = await client.query(
       `SELECT id, name, available FROM products WHERE id = ANY($1::int[]) ORDER BY id FOR SHARE`,
@@ -650,8 +715,11 @@ async function insertOrderIfProductsAvailable(order) {
       }
     }
     await insertOrder(order, client);
+    if (order.newsletterCouponCode) {
+      await client.query("UPDATE newsletter_subscribers SET coupon_redeemed_order_id=$1,updated_at=NOW() WHERE first_order_coupon_code=$2", [order.id, order.newsletterCouponCode]);
+    }
     await client.query("COMMIT");
-    return { unavailableProduct: null };
+    return { unavailableProduct: null, couponError: null };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -732,13 +800,63 @@ async function markOrderPointsDeducted(id) {
   await db.query(`UPDATE orders SET points_deducted = true WHERE id = $1`, [id]);
 }
 
+// Completes a card order once Stripe has verifiably taken the payment: moves it
+// out of "awaiting_payment", deducts any points used as part payment, records
+// the confirmation, and sends the customer/admin notices. These are exactly the
+// steps the Stripe webhook has always performed; they live here so the admin
+// delivery check can finish an order whose webhook never arrived. The caller
+// must have verified payment with Stripe first. Safe to repeat (see below).
+async function finalizeVerifiedCardPayment(order, stripeSessionId, source) {
+  order.status = "pending";
+
+  // Deduct points if used
+  if (order.pointsUsed > 0 && !order.pointsDeducted) {
+    const account = await rewards.getOrCreateAccount(order.userId);
+    if (account.pointsBalance >= order.pointsUsed) {
+      const tx = await rewards.awardPoints({
+        userId: order.userId,
+        type: "payment",
+        points: -order.pointsUsed,
+        reason: `Used as payment for order ${order.id.slice(0, 8)}`,
+        orderId: order.id,
+        refId: `payment:${order.id}`
+      });
+      if (tx && !tx.error) order.pointsDeducted = true;
+    } else {
+      // No points_issue column exists on the real orders table —
+      // this can't be persisted the way the old JSON version did.
+      // Logged here for manual admin follow-up instead.
+      console.warn(`[orders] Order ${order.id}: insufficient points balance at payment confirmation`);
+    }
+  }
+
+  await updateOrderAfterPaymentConfirmation(order.id, {
+    status: order.status,
+    pointsDeducted: order.pointsDeducted
+  });
+  await orderPayments.recordConfirmation(order.id, source, stripeSessionId);
+  notifyNewOrder(order);
+  sendPaymentConfirmedEmailOnce(order);
+  orderSms.notify(order, "payment_confirmed"); // payment verified with Stripe by the caller
+}
+
 // Used by the Stripe webhook and the client-side confirm fallback — both
-// possibly racing for the same order, so this just re-applies the same
-// final values each time (safe to call more than once).
+// possibly racing for the same order, and each may be working from an order it
+// read before the other finished. So this can only move things forward:
+//  - status changes only while the order is still "awaiting_payment" (a late
+//    caller can no longer roll back a status an admin has set since, or revive
+//    a cancelled order), and
+//  - points_deducted can be switched on but never back off (the loser of the
+//    race sees the points ledger already holding the deduction and used to
+//    write "false" over the winner's "true").
+// Safe to call any number of times.
 async function updateOrderAfterPaymentConfirmation(id, { status, pointsDeducted }) {
   await db.query(
-    `UPDATE orders SET status = $1, points_deducted = $2 WHERE id = $3`,
-    [status, pointsDeducted, id]
+    `UPDATE orders
+        SET status = CASE WHEN status = 'awaiting_payment' THEN $1 ELSE status END,
+            points_deducted = (points_deducted OR $2)
+      WHERE id = $3`,
+    [status, !!pointsDeducted, id]
   );
 }
 
@@ -892,6 +1010,25 @@ app.post("/api/admin/product-images", requireAdmin, productImageRateLimit, (req,
   });
 });
 
+// Admin: upload one newsletter promotional image from the device. Same multer
+// parsing, real-bytes check and Cloudinary service as product photos (see
+// product-images.js / image-store.js); it only differs in the Cloudinary folder.
+// Returns the secure https URL to store in the campaign's existing banner_url.
+const newsletterImageRateLimit = makeRateLimiter({ windowMs: 10 * 60 * 1000, max: 30 });
+app.post("/api/admin/newsletter/images", requireAdmin, newsletterImageRateLimit, (req, res) => {
+  productImages.upload(req, res, async (err) => {
+    if (err) return res.status(400).json({ error: productImages.uploadErrorMessage(err) });
+    try {
+      const result = await productImages.save(req.file, "newsletter");
+      if (result.error) return res.status(result.status || 400).json({ error: result.error });
+      res.status(201).json({ url: result.url });
+    } catch (e) {
+      console.error("[newsletter] Failed to save promotional image:", e.message);
+      res.status(500).json({ error: "Could not save the image — please try again" });
+    }
+  });
+});
+
 app.put("/api/products", requireAdmin, async (req, res) => {
   const err = validateCatalogue(req.body);
   if (err) return res.status(400).json({ error: err });
@@ -905,6 +1042,13 @@ app.put("/api/products", requireAdmin, async (req, res) => {
 const productAvailabilityClients = new Set();
 function broadcastCatalogueUpdate(payload) {
   const message = `event: catalogue-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  for (const client of productAvailabilityClients) {
+    try { client.write(message); } catch (_) { productAvailabilityClients.delete(client); }
+  }
+}
+// Same push channel, any event name — used by Fast Picks so open storefronts update at once.
+function broadcastEvent(name, payload) {
+  const message = `event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`;
   for (const client of productAvailabilityClients) {
     try { client.write(message); } catch (_) { productAvailabilityClients.delete(client); }
   }
@@ -931,6 +1075,10 @@ app.patch("/api/admin/products/:id/availability", requireAdmin, async (req, res)
     res.status(500).json({ error: "Could not update product availability" });
   }
 });
+
+// ---------- Today's Fast Picks ----------
+// GET /api/fast-picks (public, live picks only) and /api/admin/fast-picks* (admin session).
+fastPicks.mount(app, { requireAdmin });
 
 // ---------- AI shopping assistant ----------
 // Read-only over the catalogue above; it never writes to the database and the
@@ -1199,6 +1347,15 @@ app.post("/api/auth/register", registerRateLimit, async (req, res) => {
       );
     } catch (e) {
       console.error("[rewards] signup bonus failed:", e.message);
+    }
+
+    // Every new customer gets their Clubcard at registration, whichever client
+    // (website or mobile app) called this endpoint. Best-effort: if it fails the
+    // card is created the first time it is opened, so it can never block signup.
+    try {
+      await clubcard.ensureCard(user.id);
+    } catch (e) {
+      console.error("[clubcard] card creation at registration failed (will retry on first view):", e.message);
     }
 
     // Best-effort: a verification-email failure must never block account
@@ -1599,7 +1756,7 @@ app.get("/api/checkout/delivery-estimate", requireAuth, async (req, res) => {
 });
 
 app.post("/api/orders", requireAuth, async (req, res) => {
-  const { items, paymentMethod, address, orderNote, pointsToUse, phone, platform } = req.body || {};
+  const { items, paymentMethod, address, orderNote, pointsToUse, phone, platform, newsletterCouponCode } = req.body || {};
   if (!Array.isArray(items) || items.length === 0) return res.status(400).json({ error: "Your basket is empty" });
   if (!PAYMENT_METHODS.has(paymentMethod)) return res.status(400).json({ error: "Choose a payment method" });
   // Only known text fields are kept, trimmed and length-limited — the whole
@@ -1654,6 +1811,15 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   }
   subtotal = Math.round(subtotal * 100) / 100;
 
+  let cleanNewsletterCoupon = "";
+  let newsletterDiscount = 0;
+  if (newsletterCouponCode) {
+    const offer = await newsletter.validateCoupon(newsletterCouponCode, req.user);
+    if (!offer.ok) return res.status(400).json({ error: offer.error });
+    cleanNewsletterCoupon = offer.code;
+    newsletterDiscount = Math.round(subtotal * 0.05 * 100) / 100;
+  }
+
   // ---- Delivery fee (server-side, authoritative — see calculateDeliveryFee) ----
   let deliveryFee, deliveryFreeReason;
   try {
@@ -1662,7 +1828,7 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     console.error("[orders] Failed to calculate delivery fee:", error.message);
     return res.status(500).json({ error: "Could not process your order — please try again" });
   }
-  const grandTotal = Math.round((subtotal + deliveryFee) * 100) / 100;
+  const grandTotal = Math.round((subtotal - newsletterDiscount + deliveryFee) * 100) / 100;
 
   // Order-level note (e.g. "deliver after 5pm") — separate from each item's
   // own special instruction above.
@@ -1685,6 +1851,9 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   let pointsUsed = 0;
   let pointsValue = 0;
   if (pointsToUse !== undefined && pointsToUse !== null && pointsToUse !== 0) {
+    if (await clubcard.isSuspended(req.user.id)) {
+      return res.status(403).json({ error: "Your Clubcard is suspended, so points can't be used right now. Please contact us for help." });
+    }
     pointsUsed = parseInt(pointsToUse, 10);
     if (!Number.isInteger(pointsUsed) || pointsUsed < 0) {
       return res.status(400).json({ error: "Invalid points amount" });
@@ -1720,6 +1889,8 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     phone: cleanPhone,
     items: lineItems,
     subtotal,
+    newsletterDiscount,
+    newsletterCouponCode: cleanNewsletterCoupon,
     deliveryFee,
     deliveryFreeReason,
     total: grandTotal,
@@ -1764,6 +1935,12 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   try {
     const result = await insertOrderIfProductsAvailable(order);
     unavailableProduct = result.unavailableProduct;
+    if (result.couponError) {
+      if (order.pointsDeducted) {
+        await rewards.awardPoints({ userId:req.user.id,type:"payment_reversal",points:pointsUsed,reason:"Refund: newsletter offer validation failed",orderId:null,refId:`payment-reversal:${order.id}`,allowNegativeBalance:true }).catch(e => console.error("[rewards] CRITICAL: points refund after offer failure:", e.message));
+      }
+      return res.status(409).json({ error: result.couponError });
+    }
   } catch (error) {
     console.error("[orders] Failed to save order:", error.message);
     // Points were already deducted above for points orders — give them
@@ -1809,11 +1986,11 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   // order, Stripe is only ever charged the discounted amountDue — as a
   // single consolidated line item, since Stripe Checkout has no concept of
   // a negative "points discount" line.
-  const stripeLineItems = pointsUsed > 0
+  const stripeLineItems = pointsUsed > 0 || newsletterDiscount > 0
     ? [{
         price_data: {
           currency: "gbp",
-          product_data: { name: `MyShopSwift order (£${pointsValue.toFixed(2)} paid with points)` },
+          product_data: { name: `MyShopSwift order${newsletterDiscount ? " (includes newsletter 5% offer)" : ""}${pointsUsed ? ` (£${pointsValue.toFixed(2)} paid with points)` : ""}` },
           unit_amount: Math.round(amountDue * 100)
         },
         quantity: 1
@@ -1830,7 +2007,7 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   // Delivery fee must be included in what Stripe actually charges — added
   // as its own line item whenever it isn't already folded into the
   // points-consolidated line above.
-  if (pointsUsed === 0 && deliveryFee > 0) {
+  if (pointsUsed === 0 && newsletterDiscount === 0 && deliveryFee > 0) {
     stripeLineItems.push({
       price_data: {
         currency: "gbp",
@@ -1861,8 +2038,27 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     res.status(201).json({ order, checkoutUrl: session.url });
   } catch (error) {
     console.error("[orders] Stripe checkout session creation failed:", error.message);
+    if (order.newsletterCouponCode) {
+      await setOrderStatus(order.id, "cancelled").catch(() => {});
+      await newsletter.releaseCoupon(order.id).catch(e => console.error("[newsletter] offer release failed:", e.code || "database_error"));
+    }
     res.status(500).json({ error: "Could not start card checkout" });
   }
+});
+
+// Release a first-order newsletter offer when the customer explicitly
+// returns from Stripe's cancel URL. The order stays visible as cancelled.
+app.post("/api/orders/:id/cancel-card-checkout", requireAuth, async (req,res) => {
+  try {
+    const order=await getOrderById(req.params.id);
+    if(!order||order.userId!==req.user.id)return res.status(404).json({error:"Order not found"});
+    if(order.status==="awaiting_payment"){
+      await setOrderStatus(order.id,"cancelled");
+      if(order.newsletterCouponCode)await newsletter.releaseCoupon(order.id);
+      order.status="cancelled";
+    }
+    res.json({ok:true,status:order.status});
+  }catch(error){console.error("[orders] Failed to cancel card checkout:",error.message);res.status(500).json({error:"Could not update cancelled checkout"});}
 });
 
 // Confirms a card order really was paid before treating it as confirmed —
@@ -1904,6 +2100,8 @@ app.post("/api/orders/:id/confirm-card-payment", requireAuth, async (req, res) =
     console.warn(`[orders] CRITICAL: payment verified for CANCELLED order ${order.id.slice(0, 8)} — refund or reinstate it manually in Stripe/admin`);
     return res.status(409).json({ error: "This order was cancelled. Please contact our support team about your payment." });
   }
+
+  await orderPayments.recordConfirmation(order.id, "return_page", session.id);
 
   if (order.status === "awaiting_payment") {
     order.status = "pending";
@@ -2006,8 +2204,26 @@ app.put("/api/orders/:id/status", requireAdmin, async (req, res) => {
     order = await getOrderById(req.params.id);
     if (!order) return res.status(404).json({ error: "Order not found" });
     const previousStatus = order.status;
+
+    // An order may only be delivered — or moved on from "awaiting_payment" — once its card
+    // payment is proven. Proof comes from this server's own Stripe-verified records and from
+    // Stripe itself, never from the request or the dashboard. Cancelling stays possible.
+    // (Re-saving the status an order already has is a no-op and is not re-checked.)
+    const movesOnFromAwaitingPayment = previousStatus === "awaiting_payment" && status !== "awaiting_payment" && status !== "cancelled";
+    if (status !== previousStatus && (status === "delivered" || movesOnFromAwaitingPayment)) {
+      const check = await orderPayments.verifyForDelivery(order);
+      if (!check.ok) return res.status(check.httpStatus).json({ error: check.message, code: check.code });
+      if (check.via === "stripe" && order.status === "awaiting_payment") {
+        // Stripe has the money but the confirmation never reached us (e.g. a missed webhook): finish it properly.
+        await finalizeVerifiedCardPayment(order, check.session.id, "admin_stripe_check");
+      }
+    }
+
     order.status = status;
     await setOrderStatus(order.id, status);
+    if (status === "cancelled" && previousStatus !== "cancelled" && order.newsletterCouponCode) {
+      await newsletter.releaseCoupon(order.id).catch(error => console.error("[newsletter] offer release failed:", error.code || "database_error"));
+    }
 
     // Rewards: "delivered" is the qualifying/completed status for this
     // project's order lifecycle. Award on entry, reverse on exit — both
@@ -2207,6 +2423,9 @@ app.get("/api/rewards/me", requireAuth, async (req, res) => {
 
 app.post("/api/rewards/redeem", requireAuth, async (req, res) => {
   try {
+    if (await clubcard.isSuspended(req.user.id)) {
+      return res.status(403).json({ error: "Your Clubcard is suspended, so points can't be redeemed right now. Please contact us for help." });
+    }
     const points = parseInt((req.body || {}).points, 10);
     const result = await rewards.redeemPoints(req.user.id, points);
     if (result.error) return res.status(400).json({ error: result.error });
@@ -2320,7 +2539,14 @@ app.post("/api/rewards/admin/adjust", requireAdmin, async (req, res) => {
     const { userId, points, reason } = req.body || {};
     const user = await getUserById(userId);
     if (!user) return res.status(400).json({ error: "Unknown customer" });
-    const result = await rewards.adjustPointsByAdmin(userId, parseInt(points, 10), reason);
+    // The audit row (who, how many points, why, when) is written in the same DB
+    // transaction as the ledger entry — an adjustment without it cannot be saved.
+    const result = await rewards.adjustPointsByAdmin(userId, parseInt(points, 10), reason, {
+      onRecorded: clubcard.adjustmentAuditHook({
+        actor: ADMIN_EMAIL || "admin", ip: req.ip || null,
+        reason: typeof reason === "string" ? reason.trim() : ""
+      })
+    });
     if (result.error) return res.status(400).json({ error: result.error });
     res.status(201).json(result);
   } catch (error) {
@@ -2328,6 +2554,11 @@ app.post("/api/rewards/admin/adjust", requireAdmin, async (req, res) => {
     res.status(500).json({ error: "Could not adjust points" });
   }
 });
+
+// ==================== CLUBCARD ====================
+// /api/clubcard/me, /api/clubcard/me/history (customer) and
+// /api/clubcard/admin/* (admin session required). See clubcard.js.
+clubcard.mount(app, { requireAuth, requireAdmin, makeRateLimiter, getUserById });
 
 // ==================== BRAND FLYERS ====================
 
@@ -2452,6 +2683,20 @@ app.post("/api/contact", contactRateLimit, async (req, res) => {
 });
 
 app.get("/api/health", (req, res) => res.json({ ok: true }));
+
+// Last resort for anything a route did not handle itself (including async rejections, see the
+// shim near the top, and unreadable request bodies). JSON in, JSON out; internals never leak.
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = Number(err && (err.status || err.statusCode));
+  const clientError = status >= 400 && status < 500;
+  if (!clientError) console.error(`[server] Unhandled error on ${req.method} ${req.path}:`, err && err.message ? err.message : err);
+  res.status(clientError ? status : 500).json({
+    error: clientError
+      ? (status === 413 ? "That request is too large" : "The request could not be read")
+      : "Something went wrong — please try again"
+  });
+});
 
 app.listen(PORT, () => {
   console.log(`MyShopSwift running at ${PUBLIC_URL}`);

@@ -237,7 +237,18 @@ async function hasTransaction(client, type, refId) {
 // The account row is locked (SELECT ... FOR UPDATE) for the duration of
 // this transaction, so two concurrent calls for the same user can never
 // both read the same starting balance.
-async function awardPoints({ userId, type, points, reason, orderId = null, referralId = null, refId = null, allowNegativeBalance = false }) {
+//
+// Two additions for the Clubcard work (both additive; existing callers are
+// unaffected):
+//   * The idempotency check is repeated AFTER the account row is locked. The
+//     first check (before the lock) is only a cheap early exit; two concurrent
+//     requests carrying the same refId can both pass it, and the lock is what
+//     serialises them — so the authoritative check has to happen under the lock.
+//   * `onRecorded(client, transaction)` runs inside the same DB transaction,
+//     after the ledger row is written. If it throws, the whole award rolls
+//     back. Used so a manual admin adjustment can never exist without its
+//     audit-trail row.
+async function awardPoints({ userId, type, points, reason, orderId = null, referralId = null, refId = null, allowNegativeBalance = false, onRecorded = null }) {
   if (!userId || !type || !Number.isFinite(points) || points === 0) return null;
 
   return withTransaction(async client => {
@@ -263,6 +274,9 @@ async function awardPoints({ userId, type, points, reason, orderId = null, refer
       }
     }
 
+    // Authoritative duplicate check, now that this user's account row is locked.
+    if (refId && await hasTransaction(client, type, refId)) return null;
+
     const newBalance = Math.round((account.pointsBalance + points) * 100) / 100;
     if (newBalance < 0 && !allowNegativeBalance) return { error: "insufficient_points" };
 
@@ -275,7 +289,9 @@ async function awardPoints({ userId, type, points, reason, orderId = null, refer
     );
     await client.query(`UPDATE rewards_accounts SET points_balance = $1 WHERE user_id = $2`, [newBalance, userId]);
 
-    return rowToTransaction(txResult.rows[0]);
+    const recorded = rowToTransaction(txResult.rows[0]);
+    if (typeof onRecorded === "function") await onRecorded(client, recorded);
+    return recorded;
   });
 }
 
@@ -319,21 +335,104 @@ async function awardSignupBonus(userId, referredByCode) {
 }
 
 // ---------- purchases ----------
-// Called when an order transitions INTO the qualifying "delivered" status.
-// Idempotent per order (safe to call more than once for the same order) —
-// awardPoints's refId dedup (type="purchase", refId=order.id) does the
-// actual guarding; the check here just avoids doing unnecessary work.
-async function processQualifyingPurchase(order, settings) {
-  settings = settings || await readSettings();
+// An order's points are tracked by a persistent per-order guard row
+// (rewards_order_processing), NOT by whether a "purchase" ledger entry exists —
+// an order below the points threshold earns zero points and so has no purchase
+// entry, which used to let it be processed (and counted) again and again.
+//
+//   state "new"      never processed (no row yet, or a row created while processing)
+//   state "active"   delivered: points awarded, order counted once
+//   state "reversed" moved away from delivered: awards reversed in the ledger
+//
+// Every transition happens while that order's guard row is locked
+// (SELECT ... FOR UPDATE), so two simultaneous requests for the same order are
+// serialised and the second one sees the state the first one left. The ledger
+// stays the source of truth for amounts; the guard decides what to do next.
+// Counting (qualifying_purchase_count) happens once per order, on first
+// processing only — never on reinstatement.
 
-  const already = await db.query(
-    `SELECT 1 FROM rewards_transactions WHERE type = 'purchase' AND ref_id = $1 LIMIT 1`,
-    [order.id]
+const AWARD_TYPES = ["purchase", "repeat_bonus", "referral"];
+
+let guardTableReady = null;
+function ensureGuardTable() {
+  if (!guardTableReady) {
+    guardTableReady = db.query(
+      `CREATE TABLE IF NOT EXISTS rewards_order_processing (
+         order_id    TEXT PRIMARY KEY,
+         user_id     TEXT NOT NULL,
+         state       TEXT NOT NULL,
+         counted     BOOLEAN NOT NULL DEFAULT false,
+         created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+         updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW()
+       )`
+    ).catch(error => { guardTableReady = null; throw error; });
+  }
+  return guardTableReady;
+}
+
+// Optional: lets the server create the table at start-up. It is also created
+// on first use, so a missed deploy step can never break order handling.
+async function ensureSchema() {
+  try { await ensureGuardTable(); return { ok: true }; }
+  catch (error) { console.error("[rewards] Could not create rewards_order_processing:", error.message); return { ok: false }; }
+}
+
+function rowToGuard(row) {
+  return { orderId: row.order_id, userId: row.user_id, state: row.state, counted: !!row.counted };
+}
+
+// For an order that has no guard row yet (every order processed before this
+// guard existed), work out where it really stands from the ledger. This is
+// read-only with respect to the ledger and never changes a balance.
+async function initialGuardState(orderId) {
+  const awardsResult = await db.query(
+    `SELECT * FROM rewards_transactions WHERE order_id = $1 AND type = ANY($2::text[])`,
+    [orderId, AWARD_TYPES]
   );
-  if (already.rows.length) return; // already processed
+  const awards = awardsResult.rows.map(rowToTransaction).filter(t => t.points > 0);
+  if (!awards.length) return { state: "new", counted: false };
+  const reversalsResult = await db.query(
+    `SELECT ref_id FROM rewards_transactions WHERE order_id = $1 AND type = 'reversal'`,
+    [orderId]
+  );
+  const reversedRefs = new Set(reversalsResult.rows.map(r => r.ref_id));
+  const allReversed = awards.every(t => reversedRefs.has(`reversal:${t.id}`));
+  return { state: allReversed ? "reversed" : "active", counted: true };
+}
 
+// Makes sure the order has a guard row, COMMITTED on its own before any points
+// move. That matters: if processing later stops half-way (points awarded, order
+// not yet counted), the row still says "new", so the retry finishes the job.
+// Only an order with no row at all — one handled before this guard existed —
+// is classified from its ledger history.
+async function ensureGuardRow(order) {
+  const existing = await db.query(`SELECT 1 FROM rewards_order_processing WHERE order_id = $1`, [order.id]);
+  if (existing.rows.length) return;
+  const initial = await initialGuardState(order.id);
+  const now = new Date().toISOString();
+  await db.query(
+    `INSERT INTO rewards_order_processing (order_id, user_id, state, counted, created_at, updated_at)
+     VALUES ($1,$2,$3,$4,$5,$5) ON CONFLICT (order_id) DO NOTHING`,
+    [order.id, order.userId, initial.state, initial.counted, now]
+  );
+}
+
+// Returns the order's guard row, locked for the rest of the transaction.
+async function lockGuard(client, order) {
+  const result = await client.query(`SELECT * FROM rewards_order_processing WHERE order_id = $1 FOR UPDATE`, [order.id]);
+  return rowToGuard(result.rows[0]);
+}
+
+function setGuardState(client, orderId, state, counted) {
+  return client.query(
+    `UPDATE rewards_order_processing SET state = $2, counted = counted OR $3, updated_at = $4 WHERE order_id = $1`,
+    [orderId, state, !!counted, new Date().toISOString()]
+  );
+}
+
+// First-ever processing of an order: purchase points, repeat bonus, referral.
+async function awardOrderPoints(order, settings, account) {
   const points = Math.floor(order.total / settings.purchaseAmountPerPoint);
-  const account = (await getAccount(order.userId)) || (await getOrCreateAccount(order.userId));
   const isRepeat = account.qualifyingPurchaseCount > 0;
 
   if (points > 0) {
@@ -362,7 +461,12 @@ async function processQualifyingPurchase(order, settings) {
         userId: referral.referrerUserId, type: "referral", points: settings.referral,
         reason: "Successful referral", orderId: order.id, referralId: referral.id, refId: referral.id
       });
-      if (tx && !tx.error) {
+      // tx is null when this referral was already paid (e.g. an earlier attempt stopped before
+      // the status update below) — in that case just finish the bookkeeping.
+      const alreadyPaid = !tx && await db.query(
+        `SELECT 1 FROM rewards_transactions WHERE type = 'referral' AND ref_id = $1 LIMIT 1`, [referral.id]
+      ).then(r => r.rows.length > 0);
+      if ((tx && !tx.error) || alreadyPaid) {
         await db.query(
           `UPDATE rewards_referrals SET status = 'rewarded', qualifying_order_id = $1, rewarded_at = $2 WHERE id = $3`,
           [order.id, new Date().toISOString(), referral.id]
@@ -370,45 +474,116 @@ async function processQualifyingPurchase(order, settings) {
       }
     }
   }
+}
 
-  // Bump the qualifying-purchase counter last, once, for this order.
-  await db.query(
-    `UPDATE rewards_accounts SET qualifying_purchase_count = COALESCE(qualifying_purchase_count, 0) + 1 WHERE user_id = $1`,
-    [order.userId]
+// An order that was reversed is delivered again: give back exactly what was
+// reversed (same amounts as the original entries, not recomputed from today's
+// settings). Each restored entry is keyed to the entry it restores, so it can
+// only ever be restored once per reversal.
+async function reinstateOrderAwards(order) {
+  const result = await db.query(
+    `SELECT * FROM rewards_transactions WHERE order_id = $1 AND type = ANY($2::text[])`,
+    [order.id, AWARD_TYPES]
   );
+  const txs = result.rows.map(rowToTransaction)
+    .filter(t => t.points > 0)
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  let restored = 0;
+  for (const tx of txs) {
+    const reversed = await db.query(
+      `SELECT 1 FROM rewards_transactions WHERE type = 'reversal' AND ref_id = $1 LIMIT 1`,
+      [`reversal:${tx.id}`]
+    );
+    if (!reversed.rows.length) continue; // never reversed: nothing to restore
+    const again = await awardPoints({
+      userId: tx.userId, type: tx.type, points: tx.points,
+      reason: `Reinstated: ${String(tx.reason || "").replace(/^Reinstated: /, "")}`,
+      orderId: order.id, referralId: tx.referralId, refId: `reinstate:${tx.id}`
+    });
+    if (again && !again.error) restored += 1;
+    if (tx.type === "referral" && tx.referralId) {
+      await db.query(
+        `UPDATE rewards_referrals SET status = 'rewarded', rewarded_at = $2 WHERE id = $1 AND status = 'reversed'`,
+        [tx.referralId, new Date().toISOString()]
+      );
+    }
+  }
+  return restored;
+}
+
+// Called when an order transitions INTO the qualifying "delivered" status.
+// Safe to call any number of times, from any number of simultaneous requests.
+async function processQualifyingPurchase(order, settings) {
+  settings = settings || await readSettings();
+  await ensureGuardTable();
+  if (!(await getAccount(order.userId))) await getOrCreateAccount(order.userId);
+  await ensureGuardRow(order);
+
+  return withTransaction(async client => {
+    const guard = await lockGuard(client, order);
+    if (guard.state === "active") return { action: "already_processed" };
+
+    if (guard.state === "reversed") {
+      const restored = await reinstateOrderAwards(order);
+      await setGuardState(client, order.id, "active", false); // restoring points never counts the order again
+      return { action: "reinstated", restored };
+    }
+
+    // First processing. Read the customer's history only now, after this
+    // order's guard is locked.
+    const account = await getAccount(order.userId);
+    await awardOrderPoints(order, settings, account);
+    // Count the order once, last. Same transaction as the guard update below,
+    // so "counted" and the counter can never disagree.
+    await client.query(
+      `UPDATE rewards_accounts SET qualifying_purchase_count = COALESCE(qualifying_purchase_count, 0) + 1 WHERE user_id = $1`,
+      [order.userId]
+    );
+    await setGuardState(client, order.id, "active", true);
+    return { action: "processed" };
+  });
 }
 
 // Called when an order moves AWAY from "delivered" (e.g. cancelled after the
 // fact). Reverses any purchase/repeat-bonus/referral points already awarded
 // for that order via new negative transactions — never a silent balance edit.
 async function reverseQualifyingPurchase(order) {
-  const result = await db.query(
-    `SELECT * FROM rewards_transactions WHERE order_id = $1 AND type = ANY($2::text[])`,
-    [order.id, ["purchase", "repeat_bonus", "referral"]]
-  );
-  const toReverse = result.rows.map(rowToTransaction);
+  await ensureGuardTable();
+  await ensureGuardRow(order);
+  return withTransaction(async client => {
+    const guard = await lockGuard(client, order);
+    if (guard.state !== "active") return { action: "nothing_to_reverse" };
 
-  for (const tx of toReverse) {
-    const reversalRefId = `reversal:${tx.id}`;
-    const already = await db.query(
-      `SELECT 1 FROM rewards_transactions WHERE type = 'reversal' AND ref_id = $1 LIMIT 1`,
-      [reversalRefId]
+    const result = await db.query(
+      `SELECT * FROM rewards_transactions WHERE order_id = $1 AND type = ANY($2::text[])`,
+      [order.id, AWARD_TYPES]
     );
-    if (already.rows.length) continue;
+    const toReverse = result.rows.map(rowToTransaction).filter(t => t.points > 0);
 
-    await awardPoints({
-      userId: tx.userId, type: "reversal", points: -tx.points,
-      reason: `Reversal: ${tx.reason}`, orderId: order.id, referralId: tx.referralId,
-      refId: reversalRefId, allowNegativeBalance: true
-    });
-
-    if (tx.type === "referral" && tx.referralId) {
-      await db.query(
-        `UPDATE rewards_referrals SET status = 'reversed' WHERE id = $1 AND status = 'rewarded'`,
-        [tx.referralId]
+    for (const tx of toReverse) {
+      const reversalRefId = `reversal:${tx.id}`;
+      const already = await db.query(
+        `SELECT 1 FROM rewards_transactions WHERE type = 'reversal' AND ref_id = $1 LIMIT 1`,
+        [reversalRefId]
       );
+      if (already.rows.length) continue;
+
+      await awardPoints({
+        userId: tx.userId, type: "reversal", points: -tx.points,
+        reason: `Reversal: ${tx.reason}`, orderId: order.id, referralId: tx.referralId,
+        refId: reversalRefId, allowNegativeBalance: true
+      });
+
+      if (tx.type === "referral" && tx.referralId) {
+        await db.query(
+          `UPDATE rewards_referrals SET status = 'reversed' WHERE id = $1 AND status = 'rewarded'`,
+          [tx.referralId]
+        );
+      }
     }
-  }
+    await setGuardState(client, order.id, "reversed", false);
+    return { action: "reversed" };
+  });
 }
 
 // ---------- product reviews ----------
@@ -471,14 +646,14 @@ async function redeemPoints(userId, points) {
 }
 
 // ---------- admin manual adjustment ----------
-async function adjustPointsByAdmin(userId, points, reason) {
+async function adjustPointsByAdmin(userId, points, reason, { onRecorded = null } = {}) {
   if (!Number.isInteger(points) || points === 0) return { error: "Enter a non-zero whole number of points" };
   if (!reason || typeof reason !== "string" || !reason.trim()) return { error: "A reason is required" };
 
   const account = (await getAccount(userId)) || (await getOrCreateAccount(userId));
   if (account.pointsBalance + points < 0) return { error: "This adjustment would take the customer below zero points" };
 
-  const tx = await awardPoints({ userId, type: "admin_adjustment", points, reason: reason.trim() });
+  const tx = await awardPoints({ userId, type: "admin_adjustment", points, reason: reason.trim(), onRecorded });
   if (!tx || tx.error) return { error: tx && tx.error === "insufficient_points" ? "This adjustment would take the customer below zero points" : "Could not apply adjustment" };
   return { transaction: tx };
 }
@@ -525,7 +700,7 @@ return {
   readReferrals,
   readVouchers,
   awardPoints, awardSignupBonus,
-  processQualifyingPurchase, reverseQualifyingPurchase,
+  processQualifyingPurchase, reverseQualifyingPurchase, ensureSchema,
   awardReviewPoints,
   redeemPoints, adjustPointsByAdmin,
   overview

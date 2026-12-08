@@ -58,6 +58,21 @@ async function sendMail({ to, subject, html, text }) {
   }
 }
 
+// Promotional campaigns use the same configured SMTP transport as the
+// existing transactional mail. Return a minimal result so campaign logs do
+// not store provider text that can contain addresses or message fragments.
+async function sendMarketingEmail({ to, subject, html, text, headers = {} }) {
+  if (!isConfigured) return { delivered: false, errorCode: "not_configured", temporary: false };
+  try {
+    const info = await transporter.sendMail({ from: EMAIL_FROM, to, subject, html, text, headers });
+    return { delivered: Array.isArray(info.accepted) ? info.accepted.length > 0 : true, messageId: info.messageId || null };
+  } catch (error) {
+    const temporary = ["ECONNECTION", "ETIMEDOUT", "ESOCKET", "ECONNRESET", "EAI_AGAIN"].includes(error.code)
+      || (Number(error.responseCode) >= 400 && Number(error.responseCode) < 500);
+    return { delivered: false, errorCode: error.code || error.responseCode || "smtp_error", temporary };
+  }
+}
+
 function passwordResetEmail(name, resetUrl) {
   const safeName = name || "there";
   return {
@@ -123,6 +138,7 @@ function orderSummaryHtml(order) {
     <table style="width:100%;border-collapse:collapse;font-size:14px;margin:14px 0;">
       ${orderItemsRowsHtml(order.items)}
       <tr><td style="padding:8px;padding-top:12px;">Subtotal</td><td style="padding:8px;padding-top:12px;text-align:right;">${fmtGBP(order.subtotal)}</td></tr>
+      ${order.newsletterDiscount > 0 ? `<tr><td style="padding:4px 8px;">Newsletter offer${order.newsletterCouponCode ? ` (${escapeHtml(order.newsletterCouponCode)})` : ""}</td><td style="padding:4px 8px;text-align:right;">-${fmtGBP(order.newsletterDiscount)}</td></tr>` : ""}
       <tr><td style="padding:4px 8px;">Delivery</td><td style="padding:4px 8px;text-align:right;">${deliveryLine}</td></tr>
       ${order.pointsUsed > 0 ? `<tr><td style="padding:4px 8px;">Points applied</td><td style="padding:4px 8px;text-align:right;">-${fmtGBP(order.pointsValue)}</td></tr>` : ""}
       <tr><td style="padding:8px;font-weight:700;border-top:1.5px solid #0F2A6B;">Total</td><td style="padding:8px;font-weight:700;border-top:1.5px solid #0F2A6B;text-align:right;">${fmtGBP(order.total)}</td></tr>
@@ -144,6 +160,7 @@ function orderSummaryText(order) {
   const lines = [
     orderItemsLinesText(order.items),
     `Subtotal: ${fmtGBP(order.subtotal)}`,
+    ...(order.newsletterDiscount > 0 ? [`Newsletter offer${order.newsletterCouponCode ? ` (${order.newsletterCouponCode})` : ""}: -${fmtGBP(order.newsletterDiscount)}`] : []),
     `Delivery: ${deliveryLine}`
   ];
   if (order.pointsUsed > 0) lines.push(`Points applied: -${fmtGBP(order.pointsValue)}`);
@@ -274,6 +291,7 @@ module.exports = {
   paymentConfirmedEmail,
   orderStatusEmail,
   sendMail,
+  sendMarketingEmail,
   sendPasswordResetEmail,
   sendVerificationEmail,
   sendOrderPlacedEmail,

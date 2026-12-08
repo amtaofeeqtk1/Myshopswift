@@ -25,9 +25,12 @@ public/
 ```
 
 **Data storage:** users, sessions, orders, products/categories, password
-resets, admin notifications, and all rewards/loyalty data live in
-PostgreSQL (Neon) — see `DATABASE_URL` in `.env.example`. Only the contact
-form and brand flyers are still plain JSON files under `data/`.
+resets, admin notifications, contact messages, newsletter consent and
+campaigns, flyers, and rewards/loyalty data live in PostgreSQL (Neon) — see
+`DATABASE_URL` in `.env.example`. The `data/` folder may contain legacy
+migration inputs or operational records, so it is intentionally omitted
+from the project ZIP. Keep any existing data directory and database separate
+when deploying an update.
 
 ## Running it locally
 
@@ -79,6 +82,45 @@ Sign in to the admin panel, then:
 - **Customers** — see registered customers with order count and total
   spend
 
+## Newsletter and email marketing
+
+The storefront newsletter asks customers to actively agree to promotional email. Subscribing is separate from account creation and checkout. Consent time, status, version and source are stored in PostgreSQL. A new subscriber receives a personal SWIFT5-… code for 5% off the first eligible order on the same signed-in account and email address. The server recalculates the offer and applies it atomically at checkout; it cannot be applied twice or to a later order. Existing transactional order, password and delivery messages continue through their current send paths.
+
+The admin **Email Marketing** tab lists and exports only eligible active subscribers, supports suppression, campaign drafts, safe previews, test messages, confirmed sends, progress, recipient history and retries for temporary delivery failures. Campaign recipients are queued in PostgreSQL and sent individually using the existing Nodemailer SMTP transport. NEWSLETTER_SEND_INTERVAL_MS controls pacing (default 1000 ms); NEWSLETTER_RETRY_LIMIT controls temporary failure retries (default 3). The queue resumes after a restart. A send marked “SMTP accepted” means the SMTP server accepted the message; it does not prove inbox delivery.
+
+Configure the existing SMTP_HOST, SMTP_PORT, SMTP_SECURE, SMTP_USER, SMTP_PASS and EMAIL_FROM values in the hosting environment. Verify the sender domain with the email provider and publish its recommended SPF and DKIM records (and a suitable DMARC policy) before production sending. Keep credentials private. Send a test message to the admin inbox and confirm the sender, links and spam placement before launching a campaign. The code cannot verify a live mailbox or provider configuration without those credentials.
+
+To record confirmed delivery, bounce and complaint events, set NEWSLETTER_DELIVERY_WEBHOOK_SECRET to a long random server-only value and configure a private provider webhook relay to call POST /api/newsletter/delivery-events with Authorization: Bearer <secret> and JSON fields eventId, messageId, email, and type (delivered, bounce/bounced, or complaint). The relay must map the provider's message ID and event to that format. Repeated event IDs are ignored. Bounce and complaint events suppress the address from future sends. Without a provider event relay, the admin reports SMTP acceptance and application send failures, while confirmed delivery and later bounces remain unreported.
+
+The same idempotent newsletter schema is applied during server startup. add-newsletter-marketing.sql is provided for operators who prefer to run the schema manually. Both methods add the newsletter tables and the first-order offer columns on orders.
+
+## Today's Fast Picks
+
+An admin-curated, ordered list of **existing catalogue products**, shown in the homepage "Today's Fast Picks" box and on the app's Home screen. Only the selection is stored (table `fast_picks`: product, order, active flag, start/end, created/updated); names, prices, images and stock are always read live from `products`, so nothing can go stale and there is no second product database.
+
+- **Admin:** *Today's Fast Picks* tab — add from the catalogue (search, category filter, multi-select, optional schedule), drag-and-drop or arrow reordering, activate/deactivate, per-pick start/end, remove (with confirm), preview, and a "show picks for date" view. **These save instantly; they do not need "Publish live".**
+- **Customers:** `GET /api/fast-picks` returns only picks that are live right now (active, started, not ended) plus `nextChangeAt`, so clients refresh exactly when a schedule flips. The website is also pushed a `fast-picks-updated` event over the existing live-update stream; the app re-checks every 60 s and when it returns to the foreground. Sold-out picks are shown greyed out as "Sold out" (checkout already refuses unavailable items). With nothing live the section is hidden.
+- **Scheduling:** evaluated at read time — no cron, nothing deleted when a schedule ends. Admin dates are wall-clock times in `FAST_PICKS_TIMEZONE` (default `Europe/London`) converted to UTC server-side, so BST/GMT is handled in one place.
+- **Security:** every write is behind the existing `requireAdmin`; the public endpoint exposes no admin fields and no future schedules. Duplicates are impossible (`UNIQUE(product_id)`); unknown ids are skipped.
+- **Deleting a product from the catalogue** removes its pick (`ON DELETE CASCADE`). Normal catalogue saves upsert products, so they don't touch picks.
+- **New env var (optional):** `FAST_PICKS_TIMEZONE`. **New table:** `fast_picks` (created automatically at start-up).
+
+## Clubcard (digital loyalty membership card)
+
+Every customer has exactly one Clubcard: a membership number (`MSW 1234 5678 9012`, random, with a check digit), an opaque QR token, and a status (active / suspended). The **rewards tables stay the only source of truth for points** — the Clubcard stores no balance, it reads the same ledger the website, mobile app and admin panel already use.
+
+- **Where it lives:** `clubcard.js` (backend), `public/assets/clubcard.{js,css}` + `qr.js` (website, under *Account → Clubcard*), `public/assets/clubcard-admin.js` (admin *Clubcard* tab), `mobile/src/ClubcardScreen.tsx` + `qr.ts` (app, under *Account → Clubcard*).
+- **Creation:** new customers get a card inside `/api/auth/register` (used by both website and app). Existing customers are given one automatically at server start-up (`backfillMissing`), and any card is also created on first view, so it never depends on the migration having run. `node migrate-clubcards.js --dry-run` previews; without the flag it runs the same backfill by hand. Reward tables are never read or written by the backfill.
+- **QR:** contains only `MSW1.<192-bit random token>`. The token means nothing until an authenticated admin looks it up (`POST /api/clubcard/admin/scan`). *Re-issue QR* in the admin invalidates the old one. Unknown, edited and malformed codes all get the same generic 404.
+- **Suspension:** hides the QR, makes scans report "suspended", and blocks redeeming points and paying with points. Points are still earned and nothing is deleted.
+- **Audit:** `clubcard_audit_log` records suspend/reactivate, QR re-issue, scans/lookups and every manual point adjustment (admin, points, reason, time, ledger entry id). Adjustments are written in the same DB transaction as the ledger row.
+- **Ledger hardening (rewards.js):** the "already awarded for this order?" check now also runs *after* the account row is locked (it previously ran only before, so two simultaneous requests could both credit the same order). A unique index on `(type, ref_id)` is added as a backstop when existing data allows.
+- **New env vars:** none. **New tables:** `clubcards`, `clubcard_audit_log` (created automatically; `add-clubcards.sql` is the manual equivalent).
+
+**Before going live, on a Neon branch/copy of production:** (1) start the server and confirm the log line `[clubcard] Backfill: N card(s) created`; (2) `SELECT COUNT(*) FROM users` equals `SELECT COUNT(*) FROM clubcards`; (3) compare `SELECT SUM(points_balance) FROM rewards_accounts` before and after; (4) register a customer on web and in the app and check each gets one card; (5) place and deliver a test order, then open the card on both clients; (6) scan a card from *Admin → Clubcard*; (7) make a manual adjustment and check the audit trail. The automated tests use an in-memory fake of the SQL these modules issue, so they do not replace steps 1–7.
+
+Run the tests with `npm test` (root) and `cd mobile && npm test`.
+
 ## Security notes (read before going live)
 
 - Use a strong admin password — anyone who can sign in to the admin
@@ -127,32 +169,34 @@ won't get committed.)
 ### Option A — Render
 
 1. Go to [dashboard.render.com/blueprints](https://dashboard.render.com/blueprints)
-   and connect the GitHub repo — Render will read `render.yaml` in
-   this folder and set up the service and a persistent disk for `data/`
-   automatically.
-2. In the service's **Environment** tab, set `ADMIN_EMAIL`, and `PUBLIC_URL` to the `.onrender.com` URL Render gives
-   you (or your custom domain once attached). Add `STRIPE_SECRET_KEY`
+   and connect the GitHub repo — Render will read `render.yaml` in this
+   folder and set up the web service.
+2. In the service's **Environment** tab, set `DATABASE_URL` to the
+   existing PostgreSQL database, `ADMIN_EMAIL`, and `PUBLIC_URL` to the
+   `.onrender.com` URL Render gives you (or your custom domain once
+   attached). Add the SMTP settings described above and `STRIPE_SECRET_KEY`
    if you want card payments.
 3. Deploy. Render builds with `npm install` and runs `npm start`
    automatically per the blueprint.
 
 If you'd rather not use the blueprint, create a new **Web Service**
 manually, point it at the repo, set build command `npm install` and
-start command `npm start`, then add a **Disk** mounted at `data/` so
-your catalogue and orders survive redeploys.
+start command `npm start`, then set the same database, site URL, admin,
+and provider environment variables. The deployed shop uses PostgreSQL
+and Cloudinary for persistent data and images; no local disk is required.
 
 ### Option B — Railway
 
 1. [railway.app](https://railway.app) → New Project → Deploy from
    GitHub repo → pick this repo. Railway detects Node automatically
    (`Procfile` / `package.json` `start` script).
-2. In **Variables**, add `ADMIN_EMAIL`, `PUBLIC_URL` (the Railway-issued
-   domain, or your own once attached), and `STRIPE_SECRET_KEY` if
-   using card payments.
-3. Add a **Volume** mounted at `/app/data` (or wherever your service
-   root lands) so `data/*.json` persists across deploys — without
-   this, every redeploy wipes your orders and catalogue back to
-   whatever's in the repo.
+2. In **Variables**, add `DATABASE_URL` for the existing PostgreSQL
+   database, `ADMIN_EMAIL`, `PUBLIC_URL` (the Railway-issued domain, or
+   your own once attached), the SMTP settings described above, and
+   `STRIPE_SECRET_KEY` if using card payments.
+3. No local data volume is required for the app's database or image
+   storage. Keep any legacy `data/` files separately if you still need
+   them for a one-time migration.
 
 ### Option C — your own VPS
 
