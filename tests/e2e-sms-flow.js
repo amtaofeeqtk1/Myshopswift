@@ -40,7 +40,7 @@ Object.assign(process.env, {
 for (const k of ["SMTP_HOST", "SMTP_USER", "SMTP_PASS", "OPENAI_API_KEY", "CONTACT_INBOX_EMAIL"]) delete process.env[k];
 
 // ---------------- fakes ----------------
-const store = { orders: new Map(), smsRows: [], notifications: new Map(), schemaEnsured: false, breakOrderReads: false, productAvailable: true, sellOutAtLock: false };
+const store = { confirmations: new Map(), orders: new Map(), smsRows: [], notifications: new Map(), newsletterSubscribers: [], newsletterSuppressions: new Map(), newsletterConsentEvents: [], schemaEnsured: false, breakOrderReads: false, productAvailable: true, sellOutAtLock: false };
 const USER = { id: "u1", name: "Test Customer", email: "c@example.com", password_hash: bcrypt.hashSync("password123", 4), phone: "", email_verified: true, created_at: new Date() };
 const OTHER = { id: "u2", name: "Other Person", email: "o@example.com", password_hash: "x", phone: "", email_verified: true, created_at: new Date() };
 const SESSIONS = { usertoken: USER, othertoken: OTHER };
@@ -53,8 +53,12 @@ class FakePool {
     const q = norm(sql);
     if (q.startsWith("SELECT NOW()")) return { rows: [{}] };
     if (q.includes("CREATE TABLE IF NOT EXISTS sms_notifications")) { store.schemaEnsured = true; return { rows: [] }; }
+    if (/^(CREATE TABLE IF NOT EXISTS newsletter_|CREATE INDEX IF NOT EXISTS newsletter_|ALTER TABLE newsletter_|CREATE UNIQUE INDEX IF NOT EXISTS orders_newsletter)/.test(q)
+      || q.startsWith("ALTER TABLE orders ADD COLUMN IF NOT EXISTS newsletter_")) return { rows: [] };
     const sms = handleSmsQuery(store.smsRows, sql, params);
     if (sms !== undefined) return sms;
+    if (q.startsWith("WITH next AS") && q.includes("newsletter_campaigns")) return {rows:[]};
+    if (q.startsWith("UPDATE newsletter_campaign_recipients SET status='failed',error_code='worker_interrupted'")) return {rows:[]};
 
     if (q.includes("FROM sessions s JOIN users u")) { const u = SESSIONS[params[0]]; return { rows: u ? [u] : [] }; }
     if (q.startsWith("SELECT token FROM admin_sessions")) return { rows: params[0] === "admintoken" ? [{ token: "admintoken" }] : [] };
@@ -63,6 +67,37 @@ class FakePool {
     if (q.startsWith("UPDATE password_resets") || q.startsWith("INSERT INTO password_resets")) return { rows: [] };
     if (q.startsWith("DELETE FROM sessions WHERE user_id")) { store.sessionsClearedFor = params[0]; return { rows: [] }; }
     if (q.startsWith("UPDATE users SET phone")) return { rows: [] };
+    if (q.startsWith("SELECT * FROM newsletter_subscribers WHERE email=$1 FOR UPDATE")) {
+      const s=store.newsletterSubscribers.find(x=>x.email===params[0]);return {rows:s?[{...s}]:[]};
+    }
+    if (q.startsWith("SELECT reason FROM newsletter_suppressions")) {
+      const reason=store.newsletterSuppressions.get(params[0]);return {rows:reason?[{reason}]:[]};
+    }
+    if (q.startsWith("INSERT INTO newsletter_subscribers")) {
+      const [id,email,source,consent_version,coupon]=params,s={id,email,source,status:"active",consent_at:new Date(),consent_version,first_order_coupon_code:coupon,coupon_redeemed_order_id:null};
+      store.newsletterSubscribers.push(s);return {rows:[{...s}]};
+    }
+    if (q.startsWith("INSERT INTO newsletter_consent_events")) {
+      store.newsletterConsentEvents.push({subscriber_id:params[0],action:q.match(/VALUES\(\$1,'([^']+)'/)[1],source:params[1]});return {rows:[]};
+    }
+    if (q.startsWith("SELECT s.id, s.email, s.status, s.consent_at")) {
+      const s=store.newsletterSubscribers.find(x=>x.first_order_coupon_code===params[0]&&x.email===String(params[2]).toLowerCase()&&x.status==="active"&&!store.newsletterSuppressions.has(x.email));
+      const hasPrior=[...store.orders.values()].some(o=>o.user_id===params[1]&&o.status!=="cancelled");
+      return {rows:s?[{id:s.id,email:s.email,status:s.status,consent_at:s.consent_at,coupon_redeemed_order_id:s.coupon_redeemed_order_id,has_prior_order:hasPrior}]:[]};
+    }
+    if (q.startsWith("SELECT s.id,s.coupon_redeemed_order_id FROM newsletter_subscribers")) {
+      const s=store.newsletterSubscribers.find(x=>x.first_order_coupon_code===params[0]&&x.email===String(params[1]).toLowerCase()&&x.status==="active"&&!store.newsletterSuppressions.has(x.email));
+      return {rows:s?[{id:s.id,coupon_redeemed_order_id:s.coupon_redeemed_order_id}]:[]};
+    }
+    if (q.startsWith("SELECT 1 FROM orders WHERE user_id=$1 AND status<>'cancelled'")) {
+      return {rows:[...store.orders.values()].some(o=>o.user_id===params[0]&&o.status!=="cancelled")?[{exists:1}]:[]};
+    }
+    if (q.startsWith("UPDATE newsletter_subscribers SET coupon_redeemed_order_id=$1")) {
+      const s=store.newsletterSubscribers.find(x=>x.first_order_coupon_code===params[1]);if(s)s.coupon_redeemed_order_id=params[0];return {rows:[]};
+    }
+    if (q.startsWith("UPDATE newsletter_subscribers SET coupon_redeemed_order_id=NULL")) {
+      const s=store.newsletterSubscribers.find(x=>x.coupon_redeemed_order_id===params[0]);if(s)s.coupon_redeemed_order_id=null;return {rows:[]};
+    }
     if (q.startsWith("SELECT * FROM categories")) return { rows: [{ id:"grocery", name:"grocery", icon:"", image:"" }] };
 
     if (q === "BEGIN" || q === "COMMIT" || q === "ROLLBACK") return { rows: [] };
@@ -80,10 +115,11 @@ class FakePool {
 
     if (q.startsWith("INSERT INTO orders")) {
       const [id, user_id, customer_name, customer_email, phone, items, subtotal, delivery_fee, delivery_free_reason, total,
-        points_used, points_value, amount_due, points_deducted, payment_method, address, order_note, status, created_at] = params;
+        points_used, points_value, amount_due, points_deducted, payment_method, address, order_note, status, created_at, newsletter_discount, newsletter_coupon_code] = params;
       store.orders.set(id, {
         id, user_id, customer_name, customer_email, phone, items: JSON.parse(items), subtotal, delivery_fee, delivery_free_reason, total,
         points_used, points_value, amount_due, points_deducted, payment_method, address: JSON.parse(address), order_note, status, created_at,
+        newsletter_discount, newsletter_coupon_code,
         placed_email_sent: false, payment_email_sent: false
       });
       return { rows: [] };
@@ -92,11 +128,15 @@ class FakePool {
     if (m) { const o = store.orders.get(params[0]); if (!o || o[m[1]]) return { rows: [] }; o[m[1]] = true; return { rows: [{ id: o.id }] }; }
     if (q.startsWith("SELECT * FROM orders WHERE id = $1")) {
       if (store.breakOrderReads) throw new Error("simulated database outage");
+      if (store.staleRead && store.staleRead.id === params[0]) { const st = store.staleRead; store.staleRead = null; return { rows: [{ ...st }] }; } // a caller that read the order before another finished
       const o = store.orders.get(params[0]); return { rows: o ? [{ ...o }] : [] };
     }
     if (q.startsWith("SELECT * FROM orders WHERE user_id = $1")) return { rows: [...store.orders.values()].filter(o => o.user_id === params[0]) };
-    if (q.startsWith("UPDATE orders SET status = $1, points_deducted = $2 WHERE id = $3")) {
-      Object.assign(store.orders.get(params[2]), { status: params[0], points_deducted: params[1] }); return { rows: [] };
+    if (q.startsWith("UPDATE orders SET status = CASE WHEN status = 'awaiting_payment' THEN $1 ELSE status END, points_deducted = (points_deducted OR $2) WHERE id = $3")) {
+      // same semantics as PostgreSQL: status moves only out of awaiting_payment; the flag can only be switched on
+      const o = store.orders.get(params[2]);
+      if (o.status === "awaiting_payment") o.status = params[0];
+      o.points_deducted = !!(o.points_deducted || params[1]); return { rows: [] };
     }
     if (q.startsWith("UPDATE orders SET status = $1 WHERE id = $2")) { store.orders.get(params[1]).status = params[0]; return { rows: [] }; }
 
@@ -108,6 +148,16 @@ class FakePool {
     }
     if (q.includes("COUNT(*)::int AS count FROM notifications")) return { rows: [{ count: store.notifications.size }] };
 
+    if (q.startsWith("CREATE TABLE IF NOT EXISTS order_payment_confirmations")) return { rows: [] };
+    if (q.startsWith("INSERT INTO order_payment_confirmations")) {
+      const [order_id, source, stripe_session_id] = params;
+      if (!store.confirmations.has(order_id)) store.confirmations.set(order_id, { order_id, source, stripe_session_id });   // ON CONFLICT DO NOTHING
+      return { rows: [] };
+    }
+    if (q.startsWith("SELECT order_id, source, stripe_session_id FROM order_payment_confirmations WHERE order_id = $1")) {
+      const r = store.confirmations.get(params[0]); return { rows: r ? [{ ...r }] : [] };
+    }
+
     throw new Error("e2e fake db: unmocked SQL: " + q.slice(0, 110));
   }
 }
@@ -115,27 +165,44 @@ class FakePool {
 const rewardsCalls = [];
 let testPointsBalance = 0;
 let testPointDebitFailure = false;
+const seenRewardRefs = new Set();
 const fakeRewards = {
   readSettings: async () => ({ voucherPointsPerPound: 10 }),
   getOrCreateAccount: async () => ({ pointsBalance: testPointsBalance }),
   awardPoints: async tx => {
     if (tx.points < 0 && testPointDebitFailure) return { error: "insufficient_points" };
+    // like the real rewards.awardPoints: a refId that was already processed does nothing and returns null
+    if (tx.refId) { const key = tx.type + ":" + tx.refId; if (seenRewardRefs.has(key)) return null; seenRewardRefs.add(key); }
     testPointsBalance += tx.points;
     return { error: null };
   },
   awardSignupBonus: async () => null,
+  ensureSchema: async () => ({ ok: true }),
   processQualifyingPurchase: async o => { rewardsCalls.push(["award", o.id]); },
   reverseQualifyingPurchase: async o => { rewardsCalls.push(["reverse", o.id]); }
 };
 
 const realStripe = require("stripe")("sk_test_fake");
 const stripeSessions = new Map(); // sessionId -> orderId
+const paidOrders = new Set();      // orders Stripe reports as paid (used by the admin delivery check, which asks Stripe directly)
+const refundedOrders = new Set();  // orders whose payment was fully refunded in Stripe
+const stripeStats = { list: 0, retrieve: 0, intents: 0 };
+let stripeOutage = false;
 function fakeStripeFactory() {
   return {
     webhooks: realStripe.webhooks,
     checkout: { sessions: {
       create: async opts => { const id = "cs_" + crypto.randomBytes(4).toString("hex"); stripeSessions.set(id, opts.metadata.orderId); return { id, url: "https://checkout.stripe.test/" + id }; },
-      retrieve: async id => ({ id, payment_status: "paid", metadata: { orderId: stripeSessions.get(id) } })
+      retrieve: async id => { stripeStats.retrieve++; if (stripeOutage) throw new Error("stripe unreachable"); return { id, payment_status: "paid", payment_intent: "pi_" + stripeSessions.get(id), metadata: { orderId: stripeSessions.get(id) } }; },
+      list: async () => {
+        stripeStats.list++; if (stripeOutage) throw new Error("stripe unreachable");
+        return { has_more: false, data: [...stripeSessions.entries()].map(([id, orderId]) => ({ id, payment_status: paidOrders.has(orderId) ? "paid" : "unpaid", payment_intent: "pi_" + orderId, metadata: { orderId } })) };
+      }
+    } },
+    paymentIntents: { retrieve: async id => {
+      stripeStats.intents++; if (stripeOutage) throw new Error("stripe unreachable");
+      const refunded = refundedOrders.has(id.slice(3));
+      return { id, latest_charge: { amount: 1000, amount_refunded: refunded ? 1000 : 0, refunded } };
     } }
   };
 }
@@ -332,6 +399,9 @@ async function step(name, fn) {
 
   await step("admin status changes send SMS only for genuine changes to processing/shipped/delivered/cancelled", async () => {
     const setStatus = s => http("PUT", `/api/orders/${order1.id}/status`, { ...admin, body: { status: s } });
+    // This test is about SMS wording, not payment: the card order is treated as already paid and confirmed
+    // (Stripe reports it paid, the order is past "awaiting_payment"), so the new delivery check passes.
+    paidOrders.add(order1.id); store.orders.get(order1.id).status = "pending";
     const base = twilio.calls.length;
     assert.equal((await setStatus("bogus")).status, 400);
     assert.equal((await setStatus("processing")).status, 200); await sleep(80);
@@ -404,6 +474,119 @@ async function step(name, fn) {
     assert.equal(twilioBodiesFor(cardOrder.id).filter(b => /Payment for order/.test(b)).length, 1, "customer got exactly one payment text");
     assert.equal((await confirm(user)).status, 200); await sleep(80);
     assert.equal(twilioBodiesFor(cardOrder.id).filter(b => /Payment for order/.test(b)).length, 1, "refreshing the success page resends nothing");
+  });
+
+  await step("webhook and return page racing on a points+card order: the late caller can't un-mark the points or roll back an admin's status change", async () => {
+    testPointsBalance = 1000;
+    const r = await placeOrder({ paymentMethod: "card", pointsToUse: 50 });
+    assert.equal(r.status, 201); await sleep(80);
+    const id = r.json.order.id;
+    assert.equal(r.json.order.pointsUsed, 50);
+    const sessionId = [...stripeSessions.entries()].find(([, oid]) => oid === id)[0];
+    const stale = { ...store.orders.get(id) };                  // what the second caller read before the first one finished
+    assert.equal(stale.status, "awaiting_payment"); assert.equal(stale.points_deducted, false);
+    // first caller: the customer's return page
+    assert.equal((await http("POST", `/api/orders/${id}/confirm-card-payment`, { ...user, body: { sessionId } })).status, 200);
+    assert.equal(store.orders.get(id).points_deducted, true);
+    assert.equal(testPointsBalance, 950, "points deducted once");
+    store.orders.get(id).status = "processing";                 // an admin moves the order on
+    // second caller: Stripe's webhook, working from the stale copy
+    store.staleRead = stale;
+    const payload = JSON.stringify({ id: "evt_race", object: "event", type: "checkout.session.completed", data: { object: { id: sessionId, object: "checkout.session", payment_status: "paid", metadata: { orderId: id } } } });
+    const header = realStripe.webhooks.generateTestHeaderString({ payload, secret: process.env.STRIPE_WEBHOOK_SECRET });
+    assert.equal((await http("POST", "/api/stripe-webhook", { raw: payload, headers: { "Content-Type": "application/json", "Stripe-Signature": header } })).status, 200);
+    await sleep(80);
+    assert.equal(store.staleRead, null, "the webhook really worked from the stale copy");
+    assert.equal(store.orders.get(id).points_deducted, true, "late caller did not write false over true");
+    assert.equal(store.orders.get(id).status, "processing", "late caller did not roll the status back to pending");
+    assert.equal(testPointsBalance, 950, "points were not deducted a second time");
+  });
+
+  // ---------------------------------------------------------------- payment verification before delivery
+  const adminSet = (id, status, extra = {}) => http("PUT", `/api/orders/${id}/status`, { ...admin, body: { status, ...extra } });
+  const awardCalls = id => rewardsCalls.filter(c => c[0] === "award" && c[1] === id).length;
+  const reverseCalls = id => rewardsCalls.filter(c => c[0] === "reverse" && c[1] === id).length;
+
+  await step("6. unpaid card order: delivering or moving it on is refused with a clear message, whatever the request claims; cancelling still works", async () => {
+    const r = await placeOrder({ paymentMethod: "card" }); assert.equal(r.status, 201);
+    const id = r.json.order.id; assert.equal(store.orders.get(id).status, "awaiting_payment");
+    const callsBefore = rewardsCalls.length, smsBefore = twilio.calls.length;
+    // the request itself claims the order is paid: it must be ignored
+    const d = await adminSet(id, "delivered", { paymentStatus: "paid", paid: true, isPaid: true, payment_status: "paid" });
+    assert.equal(d.status, 409);
+    assert.equal(d.json.code, "awaiting_payment");
+    assert.match(d.json.error, /still awaiting payment.*can't be marked as delivered.*cancel it instead/);
+    for (const st of ["processing", "shipped", "pending"]) assert.equal((await adminSet(id, st)).status, 409, "cannot be moved on unpaid: " + st);
+    assert.equal(store.orders.get(id).status, "awaiting_payment", "status unchanged");
+    assert.equal(rewardsCalls.length, callsBefore, "no reward processing for an unpaid order");
+    assert.equal(store.confirmations.has(id), false);
+    await sleep(60); assert.equal(twilio.calls.length, smsBefore, "no 'delivered' text sent to the customer");
+    assert.equal((await adminSet(id, "cancelled")).status, 200, "cancelling an unpaid order is still allowed");
+    const back = await adminSet(id, "delivered");   // cancelled -> delivered must not be a way round the check
+    assert.equal(back.status, 409); assert.equal(back.json.code, "no_payment_found");
+    assert.equal(store.orders.get(id).status, "cancelled");
+    assert.equal((await http("PUT", `/api/orders/${id}/status`, { ...user, body: { status: "delivered" } })).status, 401, "customers cannot call it at all");
+  });
+
+  let missedId;
+  await step("Stripe has the payment but the webhook never arrived: delivering finishes the order properly (points deducted once, confirmation recorded, rewards once)", async () => {
+    testPointsBalance = 1000;
+    const r = await placeOrder({ paymentMethod: "card", pointsToUse: 50 }); assert.equal(r.status, 201);
+    missedId = r.json.order.id; paidOrders.add(missedId);
+    assert.equal(store.orders.get(missedId).status, "awaiting_payment"); assert.equal(store.orders.get(missedId).points_deducted, false);
+    assert.equal((await adminSet(missedId, "delivered")).status, 200); await sleep(80);
+    const o = store.orders.get(missedId);
+    assert.equal(o.status, "delivered"); assert.equal(o.points_deducted, true);
+    assert.equal(testPointsBalance, 950, "points deducted exactly once");
+    assert.equal(store.confirmations.get(missedId).source, "admin_stripe_check");
+    assert.equal(awardCalls(missedId), 1);
+    const listsBefore = stripeStats.list, callsBefore = rewardsCalls.length;
+    assert.equal((await adminSet(missedId, "delivered")).status, 200, "saving the same status again is a harmless no-op");
+    assert.equal(stripeStats.list, listsBefore, "…and does not re-check Stripe"); assert.equal(rewardsCalls.length, callsBefore);
+  });
+
+  await step("8. refunds and reversals: leaving 'delivered' still reverses rewards; a fully refunded payment cannot be delivered again; a normal re-delivery works", async () => {
+    assert.equal((await adminSet(missedId, "shipped")).status, 200);       // leaving delivered is never blocked
+    assert.equal(reverseCalls(missedId), 1);
+    refundedOrders.add(missedId);                                           // refunded in the Stripe dashboard
+    const d = await adminSet(missedId, "delivered");
+    assert.equal(d.status, 409); assert.equal(d.json.code, "refunded"); assert.match(d.json.error, /refunded in Stripe/);
+    assert.equal(store.orders.get(missedId).status, "shipped"); assert.equal(awardCalls(missedId), 1, "no rewards for a refunded order");
+    assert.equal((await adminSet(missedId, "cancelled")).status, 200, "cancelling a refunded order is allowed");
+    refundedOrders.delete(missedId);                                        // refund withdrawn / never happened
+    assert.equal((await adminSet(missedId, "delivered")).status, 200);
+    assert.equal(awardCalls(missedId), 2, "delivered again: rewards asked to process again (restores once, see rewards-guard tests)");
+    assert.equal(testPointsBalance, 950, "points paid for the order untouched throughout");
+  });
+
+  await step("Stripe unreachable: delivery is refused with a retry-later message and nothing changes", async () => {
+    const r = await placeOrder({ paymentMethod: "card" }); const id = r.json.order.id; paidOrders.add(id);
+    stripeOutage = true;
+    const d = await adminSet(id, "delivered");
+    stripeOutage = false;
+    assert.equal(d.status, 503); assert.equal(d.json.code, "unavailable"); assert.match(d.json.error, /try again shortly/);
+    assert.equal(store.orders.get(id).status, "awaiting_payment");
+    assert.equal((await adminSet(id, "delivered")).status, 200, "works once Stripe is reachable");
+  });
+
+  await step("orders paid with points need no card payment and are delivered without asking Stripe", async () => {
+    testPointsBalance = 1000;
+    const r = await placeOrder({ paymentMethod: "points", pointsToUse: 1000 }); assert.equal(r.status, 201);
+    const id = r.json.order.id; const before = { ...stripeStats };
+    assert.equal((await adminSet(id, "delivered")).status, 200);
+    assert.deepEqual(stripeStats, before, "Stripe not contacted");
+    assert.equal(awardCalls(id), 1);
+  });
+
+  await step("card payment confirmed by the customer's return page is recorded, and later delivery is checked against that very session", async () => {
+    const r = await placeOrder({ paymentMethod: "card" }); const id = r.json.order.id;
+    const sessionId = [...stripeSessions.entries()].find(([, oid]) => oid === id)[0];
+    assert.equal((await http("POST", `/api/orders/${id}/confirm-card-payment`, { ...user, body: { sessionId } })).status, 200);
+    assert.equal(store.confirmations.get(id).source, "return_page"); assert.equal(store.confirmations.get(id).stripe_session_id, sessionId);
+    const lists = stripeStats.list;
+    assert.equal((await adminSet(id, "delivered")).status, 200);
+    assert.equal(stripeStats.list, lists, "found through the recorded session, no search needed");
+    assert.equal(awardCalls(id), 1);
   });
 
   await step("Stripe webhook: forged signature rejected (400); database outage answers 5xx so Stripe retries", async () => {
@@ -514,6 +697,29 @@ async function step(name, fn) {
     assert.ok(!/7739320205|07739|7739 320205|0207 946|7946 0958/.test(all), "phone number found in server logs");
     assert.ok(!all.includes("Thank you for shopping with us!"), "SMS text found in server logs");
     assert.ok(!all.includes("twilio-test-token"), "secret found in server logs");
+  });
+
+  await step("newsletter consent is explicit, duplicates are blocked, and the first-order code is applied once at checkout", async () => {
+    assert.equal(store.newsletterSubscribers.length,0,"an existing account is not automatically added to marketing");
+    const rejected=await http("POST","/api/newsletter/subscribe",{body:{email:OTHER.email,consent:false}});
+    assert.equal(rejected.status,400);
+    const subscribed=await http("POST","/api/newsletter/subscribe",{body:{email:OTHER.email,consent:true}});
+    assert.equal(subscribed.status,200);
+    assert.equal(store.newsletterSubscribers.length,1);
+    assert.equal(store.newsletterConsentEvents.length,1);
+    assert.equal(store.newsletterConsentEvents[0].source,"website_footer");
+    const coupon=store.newsletterSubscribers[0].first_order_coupon_code;
+    assert.match(coupon,/^SWIFT5-[A-F0-9]{10}$/);
+    const duplicate=await http("POST","/api/newsletter/subscribe",{body:{email:OTHER.email,consent:true}});
+    assert.equal(duplicate.status,200);assert.equal(duplicate.json.alreadySubscribed,true);assert.equal(store.newsletterSubscribers.length,1);
+    const valid=await http("POST","/api/newsletter/validate-offer",{...other,body:{code:coupon}});
+    assert.equal(valid.status,200);assert.equal(valid.json.valid,true);assert.equal(valid.json.discountPercent,5);
+    const before=store.orders.size,placed=await placeOrder({newsletterCouponCode:coupon},other);
+    assert.equal(placed.status,201);assert.equal(placed.json.order.newsletterDiscount,0.5);
+    assert.equal(placed.json.order.total,Math.round((placed.json.order.subtotal-0.5+placed.json.order.deliveryFee)*100)/100);
+    assert.equal(store.newsletterSubscribers[0].coupon_redeemed_order_id,placed.json.order.id);
+    const reused=await placeOrder({newsletterCouponCode:coupon},other);
+    assert.equal(reused.status,400);assert.equal(store.orders.size,before+1);
   });
 
   out(`\n${passed} passed, ${failed} failed\n`);

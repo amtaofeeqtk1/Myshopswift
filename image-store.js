@@ -17,7 +17,9 @@ const cloudinaryLib = require("./cloudinary");
 const KINDS = {
   product: { folder: "products", formats: ["jpg", "png", "webp"], allowGif: false },
   category: { folder: "categories", formats: ["jpg", "png", "webp"], allowGif: false },
-  flyer: { folder: "flyers", formats: ["jpg", "png", "webp", "gif"], allowGif: true }
+  flyer: { folder: "flyers", formats: ["jpg", "png", "webp", "gif"], allowGif: true },
+  // Newsletter campaign promotional images. No GIF: many email clients animate or block it unpredictably.
+  newsletter: { folder: "newsletter", formats: ["jpg", "png", "webp"], allowGif: false }
 };
 
 // Works out the real image type from the first bytes. Returns a MIME type or null.

@@ -172,6 +172,10 @@
   .img-up-pct{font-family:'IBM Plex Mono',monospace;font-size:11.5px;color:var(--indigo);min-width:70px;}
   .img-up-note{font-size:12px;color:#666;margin-top:8px;word-break:break-all;}
   .img-up-error{font-size:12.5px;color:var(--rust);margin-top:8px;font-weight:500;}
+  .img-up-dz{border:2px dashed var(--line);padding:12px;transition:border-color .15s,background .15s;}
+  .img-up-dz.img-up-over{border-color:var(--ochre);background:var(--paper-2);}
+  .img-up-drop{font-size:12px;color:#666;margin-top:8px;}
+  @media (max-width:720px){.img-up-drop{display:none;}}
   /* display:flex/block above would otherwise override the [hidden] attribute */
   .img-up [hidden],.img-up-progress[hidden]{display:none !important;}
 
@@ -216,6 +220,7 @@
   #adminAuthScreen .back-link{display:block;text-align:center;margin-top:16px;font-size:12.5px;color:var(--indigo);cursor:pointer;text-decoration:underline;}
   #appShell{display:none;}
 </style>
+<link rel="stylesheet" href="assets/fastpicks-admin.css">
 </head>
 <body>
 
@@ -337,8 +342,11 @@
     <button class="tab-btn" data-tab="categories">Categories</button>
     <button class="tab-btn" data-tab="orders">Orders</button>
     <button class="tab-btn" data-tab="customers">Customers</button>
+    <button class="tab-btn" data-tab="fastpicks">Today's Fast Picks</button>
+    <button class="tab-btn" data-tab="clubcard">Clubcard</button>
     <button class="tab-btn" data-tab="rewards">Rewards</button>
     <button class="tab-btn" data-tab="flyers">Flyers</button>
+    <button class="tab-btn" data-tab="newsletter">Email Marketing</button>
   </div>
 
   <section class="panel active" id="panel-products">
@@ -392,7 +400,7 @@
     <p class="hint" style="margin-bottom:12px;">Click Load orders to fetch them from the server; changing status updates live immediately. Customers are also texted for processing, dispatched, delivered and cancelled when SMS is configured. Failed texts show a Retry button under the status.</p>
     <table>
       <thead>
-        <tr><th>Date</th><th>Customer</th><th>Phone</th><th>Items</th><th>Subtotal</th><th>Delivery fee</th><th>Total</th><th>Payment</th><th>Points used</th><th>Address</th><th>Order note</th><th>Status</th></tr>
+        <tr><th>Date</th><th>Customer</th><th>Phone</th><th>Items</th><th>Subtotal</th><th>Newsletter offer</th><th>Delivery fee</th><th>Total</th><th>Payment</th><th>Points used</th><th>Address</th><th>Order note</th><th>Status</th></tr>
       </thead>
       <tbody id="ordersBody"></tbody>
     </table>
@@ -409,6 +417,42 @@
       </thead>
       <tbody id="customersBody"></tbody>
     </table>
+  </section>
+
+  <section class="panel" id="panel-fastpicks">
+    <div class="toolbar"><h2>Today's Fast Picks</h2>
+      <span style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-outline btn-sm" data-fp="preview">Preview</button><button class="btn btn-dark btn-sm" data-fp="add">Add to Today's Fast Picks</button></span></div>
+    <p class="hint" style="max-width:720px">These products appear in the “Today's Fast Picks” box on the website homepage and in the mobile app, in the order shown here. Prices, images and stock come straight from your product catalogue. Drag rows (or use the arrows) to reorder.</p>
+    <p class="hint" style="max-width:720px;border-left:3px solid var(--ochre);padding-left:10px"><b>Saved instantly:</b> unlike catalogue edits, Fast Picks changes go live as soon as you make them — you don't need to click “Publish live”. Only products already published to the live catalogue can be picked.</p>
+    <div class="fp-chips" id="fpChips"></div>
+    <div class="fp-bar"><label>Show picks for date <input type="date" id="fpDate"></label><button class="btn btn-outline btn-sm" id="fpDateClear" type="button">Clear</button><span class="hint" id="fpDateNote"></span></div>
+    <div class="fp-list" id="fpList"></div>
+  </section>
+
+  <section class="panel" id="panel-clubcard">
+    <div class="toolbar"><h2>Clubcard members</h2><button class="btn btn-outline btn-sm" id="ccaRefresh">Refresh</button></div>
+    <div class="stat-cards">
+      <div class="stat-card"><div class="num" id="ccaTotal">—</div><div class="label">Members</div></div>
+      <div class="stat-card"><div class="num" id="ccaActive">—</div><div class="label">Active</div></div>
+      <div class="stat-card"><div class="num" id="ccaSuspended">—</div><div class="label">Suspended</div></div>
+    </div>
+    <div class="adjust-panel" style="max-width:760px">
+      <h3 style="margin-bottom:8px;font-size:15px">Scan or look up a Clubcard</h3>
+      <form id="ccaScanForm" style="display:flex;gap:8px;flex-wrap:wrap">
+        <input id="ccaScanInput" autocomplete="off" placeholder="Scan QR with a scanner, or type a membership number" style="flex:1;min-width:220px;padding:9px 10px;border:1.5px solid var(--indigo)">
+        <button class="btn btn-dark" type="submit">Check</button>
+        <button class="btn btn-outline" type="button" id="ccaCamera">Use camera</button>
+      </form>
+      <div id="ccaVideoWrap" style="display:none;margin-top:10px"><video id="ccaVideo" playsinline muted style="width:100%;max-width:320px;background:#000"></video></div>
+      <div id="ccaScanResult" style="display:none;margin-top:12px;padding:12px;border:2px solid var(--line);background:#fff;font-size:13.5px;line-height:1.6"></div>
+    </div>
+    <div class="toolbar">
+      <input id="ccaSearch" placeholder="Search name, email or membership number" style="flex:1;min-width:240px;padding:9px 10px;border:1.5px solid var(--indigo)">
+      <select id="ccaStatus" style="padding:9px 10px;border:1.5px solid var(--indigo)"><option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option></select>
+    </div>
+    <div style="overflow-x:auto"><table><thead><tr><th>Customer</th><th>Membership no.</th><th>Status</th><th>Points</th><th>Member since</th><th></th></tr></thead><tbody id="ccaBody"></tbody></table></div>
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:10px"><span class="hint" id="ccaPageInfo"></span><span><button class="btn btn-outline btn-sm" id="ccaPrev">Previous</button> <button class="btn btn-outline btn-sm" id="ccaNext">Next</button></span></div>
+    <div id="ccaDetail" class="adjust-panel" style="display:none;max-width:none;margin-top:20px"></div>
   </section>
 
   <section class="panel" id="panel-rewards">
@@ -520,7 +564,53 @@
     </div>
     <div class="flyer-grid" id="flyerGrid"></div>
   </section>
+
+  <section class="panel" id="panel-newsletter">
+    <div class="toolbar"><h2>Email Marketing</h2><button class="btn btn-outline btn-sm" id="newsletterRefreshBtn">Refresh</button></div>
+    <p class="hint" style="margin:-6px 0 16px;">Only active subscribers who recorded marketing consent can receive campaigns. SMTP acceptance is separate from inbox delivery. Configure your provider’s delivery event relay to record deliveries, bounces and complaints.</p>
+    <div class="stat-cards">
+      <div class="stat-card"><div class="num" id="nlStatTotal">—</div><div class="label">Total subscribers</div></div>
+      <div class="stat-card"><div class="num" id="nlStatActive">—</div><div class="label">Active subscribers</div></div>
+      <div class="stat-card"><div class="num" id="nlStatUnsubscribed">—</div><div class="label">Unsubscribed</div></div>
+      <div class="stat-card"><div class="num" id="nlStatCampaigns">—</div><div class="label">Campaigns launched</div></div>
+      <div class="stat-card"><div class="num" id="nlStatSent">—</div><div class="label">SMTP accepted</div></div>
+      <div class="stat-card"><div class="num" id="nlStatDelivered">—</div><div class="label">Delivery confirmed</div></div>
+      <div class="stat-card"><div class="num" id="nlStatBounced">—</div><div class="label">Bounced / complaints</div></div>
+      <div class="stat-card"><div class="num" id="nlStatFailed">—</div><div class="label">Failed sends</div></div>
+    </div>
+    <div class="subtabs">
+      <button class="subtab-btn active" data-newsletter-tab="subscribers">Subscribers</button>
+      <button class="subtab-btn" data-newsletter-tab="compose">Compose campaign</button>
+      <button class="subtab-btn" data-newsletter-tab="history">Campaign history</button>
+    </div>
+    <div class="subpanel active" id="newsletter-subscribers">
+      <div class="toolbar"><h2>Newsletter subscribers <span class="mono" id="nlSubscriberCount" style="font-size:13px;color:#888;"></span></h2><div style="display:flex;gap:8px;flex-wrap:wrap;"><input id="nlSubscriberSearch" class="filter" type="search" placeholder="Search email"><select id="nlSubscriberStatus" class="filter"><option value="active">Active</option><option value="unsubscribed">Unsubscribed</option><option value="suppressed">Suppressed</option><option value="all">All statuses</option></select><button class="btn btn-outline btn-sm" id="nlSubscriberSearchBtn">Search</button><a class="btn btn-outline btn-sm" href="/api/admin/newsletter/export.csv">Export active CSV</a></div></div>
+      <table><thead><tr><th>Select</th><th>Email</th><th>Subscribed</th><th>Consent</th><th>Source</th><th>Status</th><th>Action</th></tr></thead><tbody id="nlSubscribersBody"><tr class="empty-row"><td colspan="7">Load newsletter data to view subscribers.</td></tr></tbody></table>
+    </div>
+    <div class="subpanel" id="newsletter-compose">
+      <div class="adjust-panel" style="max-width:760px;">
+        <h3 style="font-size:16px;margin-bottom:14px;">Create an email announcement</h3>
+        <div class="field"><label for="nlCampaignName">Campaign name</label><input id="nlCampaignName" maxlength="120" placeholder="December restock announcement"></div>
+        <div class="field"><label for="nlCampaignSubject">Email subject</label><input id="nlCampaignSubject" maxlength="180" placeholder="New arrivals are here"></div>
+        <div class="field"><label for="nlCampaignHeading">Email heading</label><input id="nlCampaignHeading" maxlength="180" placeholder="Fresh arrivals for your next shop"></div>
+        <div class="field"><label>Email message</label><div style="display:flex;gap:6px;flex-wrap:wrap;margin:6px 0;"><button type="button" class="btn btn-outline btn-sm" data-md="bold">Bold</button><button type="button" class="btn btn-outline btn-sm" data-md="italic">Italic</button><button type="button" class="btn btn-outline btn-sm" data-md="link">Link</button><button type="button" class="btn btn-outline btn-sm" data-md="list">Bullets</button></div><textarea id="nlCampaignMessage" rows="9" maxlength="30000" placeholder="Write your announcement. Use the formatting buttons for bold, italic, links, and bullet lists."></textarea><div class="hint">Formatting and links are sanitized on the server before preview or send.</div></div>
+        <div class="field"><label id="nlCampaignBannerLabel">Optional promotional image</label><input id="nlCampaignBanner" type="hidden" value=""><div id="nlCampaignBannerUpload" role="group" aria-labelledby="nlCampaignBannerLabel"></div><div class="hint">JPG, PNG or WebP, up to 5MB. Choose a file from this device or drag it in. It appears in the email under the heading.</div></div>
+        <div class="field-row"><div class="field"><label for="nlCampaignCtaLabel">Optional button label</label><input id="nlCampaignCtaLabel" maxlength="60" placeholder="Shop now"></div><div class="field"><label for="nlCampaignCtaUrl">Optional button link</label><input id="nlCampaignCtaUrl" type="url" maxlength="1000" placeholder="https://myshopswift.co.uk"></div></div>
+        <fieldset style="border:1px solid var(--line);padding:12px;margin:12px 0;"><legend>Recipients</legend><label style="display:block;margin:6px 0;"><input type="radio" name="nlRecipientMode" value="all" checked> All active newsletter subscribers (default)</label><label style="display:block;margin:6px 0;"><input type="radio" name="nlRecipientMode" value="selected"> Selected subscribers (select rows in Subscribers)</label><span class="hint" id="nlSelectedCount">0 selected</span></fieldset>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;"><button class="btn btn-dark" id="nlSaveDraftBtn">Save draft</button><button class="btn btn-outline" id="nlPreviewBtn">Preview email</button><button class="btn btn-outline" id="nlTestBtn">Send test to admin</button><button class="btn btn-primary" id="nlSendBtn">Review recipients and send</button></div>
+        <p id="nlCampaignMessageStatus" role="status" aria-live="polite" style="font-size:13px;margin-top:10px;"></p>
+      </div>
+      <div style="margin-top:20px;"><h3 style="font-size:16px;margin-bottom:8px;">Email preview</h3><iframe id="nlPreviewFrame" title="Newsletter email preview" sandbox="" style="width:100%;height:620px;background:#fff;border:1px solid var(--line);"></iframe></div>
+    </div>
+    <div class="subpanel" id="newsletter-history">
+      <div class="toolbar"><h2>Campaign history</h2><button class="btn btn-outline btn-sm" id="nlCampaignRefreshBtn">Refresh campaigns</button></div>
+      <table><thead><tr><th>Name</th><th>Subject</th><th>Status</th><th>Recipients</th><th>SMTP accepted</th><th>Delivered</th><th>Bounced</th><th>Failed</th><th>Date</th><th>Details</th></tr></thead><tbody id="nlCampaignsBody"><tr class="empty-row"><td colspan="10">No campaign data loaded.</td></tr></tbody></table>
+      <div id="nlCampaignDetails" style="margin-top:16px;"></div>
+    </div>
+  </section>
 </main>
+
+<dialog id="nlSendConfirm" style="border:1px solid var(--indigo);max-width:480px;width:calc(100% - 32px);padding:24px;color:var(--ink);"><h2 style="font-size:20px;">Confirm campaign send</h2><p id="nlConfirmSummary" style="line-height:1.6;"></p><div style="display:flex;justify-content:flex-end;gap:8px;"><button class="btn btn-outline" id="nlConfirmCancel">Cancel</button><button class="btn btn-dark" id="nlConfirmSend">Confirm and send</button></div></dialog>
 
 <!-- Product modal -->
 <div class="modal-overlay" id="productModalOverlay">
@@ -638,6 +728,9 @@
 
 <script src="assets/cdn-image.js"></script>
 <script src="assets/image-upload.js"></script>
+<script src="assets/qr.js"></script>
+<script src="assets/clubcard-admin.js"></script>
+<script src="assets/fastpicks-admin.js"></script>
 <script>
 (function(){
   // ---------- Admin auth gate ----------
@@ -840,11 +933,11 @@
 
   const toast = document.getElementById("toast");
   let toastTimer;
-  function showToast(msg){
+  function showToast(msg, ms){
     toast.textContent = msg;
     toast.classList.add("show");
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(()=>toast.classList.remove("show"), 2200);
+    toastTimer = setTimeout(()=>toast.classList.remove("show"), ms || 2200);
   }
 
   function setStatus(text, warn){
@@ -980,8 +1073,102 @@
       document.querySelectorAll(".panel").forEach(p=>p.classList.remove("active"));
       btn.classList.add("active");
       document.getElementById("panel-"+btn.dataset.tab).classList.add("active");
+      if(btn.dataset.tab==="newsletter") loadNewsletter();
+      if(btn.dataset.tab==="clubcard") MswClubcardAdmin.load();
+      if(btn.dataset.tab==="fastpicks") MswFastPicksAdmin.load();
     });
   });
+
+  // ---------- Newsletter subscribers and campaigns ----------
+  const nlSelectedSubscribers=new Set();
+  let nlCurrentCampaignId="",nlCampaignPoll=null;
+  const nlCampaignFields=["nlCampaignName","nlCampaignSubject","nlCampaignHeading","nlCampaignMessage","nlCampaignBanner","nlCampaignCtaLabel","nlCampaignCtaUrl"];
+  const nlGetCampaignBody=()=>({name:document.getElementById("nlCampaignName").value,subject:document.getElementById("nlCampaignSubject").value,heading:document.getElementById("nlCampaignHeading").value,message:document.getElementById("nlCampaignMessage").value,bannerUrl:document.getElementById("nlCampaignBanner").value,ctaLabel:document.getElementById("nlCampaignCtaLabel").value,ctaUrl:document.getElementById("nlCampaignCtaUrl").value});
+  async function nlRequest(url,options={}){const r=await fetch(url,{...options,headers:{"Content-Type":"application/json",...(options.headers||{})}});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||"Newsletter request failed");return d;}
+  function nlStatus(text,error=false){const el=document.getElementById("nlCampaignMessageStatus");el.textContent=text;el.style.color=error?"var(--rust)":"var(--green)";}
+  function nlUpdateSelected(){document.getElementById("nlSelectedCount").textContent=`${nlSelectedSubscribers.size} selected`;}
+  async function loadNewsletter(){
+    try{
+      const [o,s,c]=await Promise.all([nlRequest("/api/admin/newsletter/overview"),nlRequest("/api/admin/newsletter/subscribers?status="+encodeURIComponent(document.getElementById("nlSubscriberStatus").value||"active")+"&q="+encodeURIComponent(document.getElementById("nlSubscriberSearch").value.trim())),nlRequest("/api/admin/newsletter/campaigns")]);
+      document.getElementById("nlStatTotal").textContent=o.subscribers.total;document.getElementById("nlStatActive").textContent=o.subscribers.active;document.getElementById("nlStatUnsubscribed").textContent=o.subscribers.unsubscribed;document.getElementById("nlStatCampaigns").textContent=o.campaigns.total_campaigns;document.getElementById("nlStatSent").textContent=o.campaigns.sent;document.getElementById("nlStatDelivered").textContent=o.campaigns.delivered;document.getElementById("nlStatBounced").textContent=o.campaigns.bounced;document.getElementById("nlStatFailed").textContent=o.campaigns.failed;
+      renderNewsletterSubscribers(s.subscribers||[]);renderNewsletterCampaigns(c.campaigns||[]);
+    }catch(e){showToast(e.message||"Could not load email marketing data");}
+  }
+  function renderNewsletterSubscribers(rows){
+    const body=document.getElementById("nlSubscribersBody");document.getElementById("nlSubscriberCount").textContent=`(${rows.length}${rows.length===500?"+":""})`;
+    if(!rows.length){body.innerHTML='<tr class="empty-row"><td colspan="7">No subscribers match this filter.</td></tr>';return;}
+    body.innerHTML=rows.map(s=>`<tr><td data-label="Select">${s.status==="active"?`<input type="checkbox" class="nl-select-subscriber" data-id="${escapeHtml(s.id)}" ${nlSelectedSubscribers.has(s.id)?"checked":""} aria-label="Select ${escapeHtml(s.email)}">`:"—"}</td><td data-label="Email">${escapeHtml(s.email)}</td><td data-label="Subscribed">${s.consent_at?new Date(s.consent_at).toLocaleString("en-GB"):"—"}</td><td data-label="Consent">${s.consent_at?"Recorded":"No"}</td><td data-label="Source">${escapeHtml(s.source||"—")}</td><td data-label="Status">${escapeHtml(s.status)}</td><td data-label="Action">${s.status==="active"?`<button class="btn btn-danger btn-sm nl-suppress" data-id="${escapeHtml(s.id)}">Unsubscribe / suppress</button>`:"—"}</td></tr>`).join("");
+    body.querySelectorAll(".nl-select-subscriber").forEach(x=>x.addEventListener("change",()=>{if(x.checked)nlSelectedSubscribers.add(x.dataset.id);else nlSelectedSubscribers.delete(x.dataset.id);nlUpdateSelected();}));
+    body.querySelectorAll(".nl-suppress").forEach(x=>x.addEventListener("click",async()=>{if(!confirm("Suppress this address from all future marketing sends?"))return;x.disabled=true;try{await nlRequest(`/api/admin/newsletter/subscribers/${encodeURIComponent(x.dataset.id)}/suppress`,{method:"POST",body:"{}"});nlSelectedSubscribers.delete(x.dataset.id);await loadNewsletter();}catch(e){showToast(e.message);}finally{x.disabled=false;}}));
+  }
+  function renderNewsletterCampaigns(rows){
+    const body=document.getElementById("nlCampaignsBody");
+    if(!rows.length){body.innerHTML='<tr class="empty-row"><td colspan="10">No email campaigns yet.</td></tr>';return;}
+    body.innerHTML=rows.map(c=>[
+      '<tr><td data-label="Name">'+escapeHtml(c.name)+'</td>',
+      '<td data-label="Subject">'+escapeHtml(c.subject)+'</td>',
+      '<td data-label="Status">'+escapeHtml(c.status)+(["queued","sending"].includes(c.status)?" · "+(Number(c.sent_count)||0)+"/"+(Number(c.recipient_count)||0)+" accepted":"")+'</td>',
+      '<td data-label="Recipients">'+(Number(c.recipient_count)||0)+'</td>',
+      '<td data-label="SMTP accepted">'+(Number(c.sent_count)||0)+'</td>',
+      '<td data-label="Delivered">'+(Number(c.delivered_count)||0)+'</td>',
+      '<td data-label="Bounced">'+(Number(c.bounced_count)||0)+'</td>',
+      '<td data-label="Failed">'+(Number(c.failed_count)||0)+'</td>',
+      '<td data-label="Date">'+new Date(c.created_at).toLocaleString("en-GB")+'</td>',
+      '<td data-label="Details"><button class="btn btn-outline btn-sm nl-campaign-details" data-id="'+escapeHtml(c.id)+'">Open</button>'+(Number(c.failed_count)>0?' <button class="btn btn-outline btn-sm nl-retry-campaign" data-id="'+escapeHtml(c.id)+'">Retry failed</button>':'')+'</td></tr>'
+    ].join("")).join("");
+    body.querySelectorAll(".nl-campaign-details").forEach(b=>b.addEventListener("click",()=>loadNewsletterCampaignDetails(b.dataset.id)));
+    body.querySelectorAll(".nl-retry-campaign").forEach(b=>b.addEventListener("click",async()=>{b.disabled=true;try{const d=await nlRequest(`/api/admin/newsletter/campaigns/${b.dataset.id}/retry-failed`,{method:"POST",body:"{}"});showToast(`${d.queued} failed message(s) queued for retry`);await loadNewsletter();}catch(e){showToast(e.message);}finally{b.disabled=false;}}));
+    if(rows.some(c=>["queued","sending"].includes(c.status))&&!nlCampaignPoll)nlCampaignPoll=setInterval(()=>loadNewsletter().catch(()=>{}),2500);
+    if(!rows.some(c=>["queued","sending"].includes(c.status))&&nlCampaignPoll){clearInterval(nlCampaignPoll);nlCampaignPoll=null;}
+  }
+  async function loadNewsletterCampaignDetails(id){
+    const box=document.getElementById("nlCampaignDetails");box.textContent="Loading campaign details…";
+    try{
+      const d=await nlRequest("/api/admin/newsletter/campaigns/"+encodeURIComponent(id)),c=d.campaign,recipients=d.recipients||[];
+      const accepted=recipients.filter(r=>r.status==="sent").length,delivered=recipients.filter(r=>r.delivery_status==="delivered").length;
+      const bounced=recipients.filter(r=>["bounced","complaint"].includes(r.delivery_status)).length,failed=recipients.filter(r=>r.status==="failed").length;
+      box.innerHTML='<h3 style="font-size:16px;margin:16px 0 8px;">'+escapeHtml(c.name)+' — '+escapeHtml(c.subject)+'</h3>'+
+        '<p class="hint">Status: '+escapeHtml(c.status)+' · SMTP accepted: '+accepted+' · Delivered: '+delivered+' · Bounced / complaints: '+bounced+' · Failed sends: '+failed+'</p>'+
+        '<table><thead><tr><th>Email</th><th>Status</th><th>Delivery</th><th>Attempts</th><th>Result</th></tr></thead><tbody>'+
+        (recipients.map(r=>'<tr><td data-label="Email">'+escapeHtml(r.email)+'</td><td data-label="Status">'+escapeHtml(r.status)+'</td><td data-label="Delivery">'+escapeHtml(r.delivery_status||"unknown")+'</td><td data-label="Attempts">'+(Number(r.attempts)||0)+'</td><td data-label="Result">'+escapeHtml(r.error_code||(r.smtp_accepted_at?"Accepted by SMTP":"—"))+'</td></tr>').join("")||'<tr class="empty-row"><td colspan="5">No recipient rows.</td></tr>')+'</tbody></table>';
+    }catch(e){box.textContent=e.message;}
+  }
+  function nlSelectSubtab(name){document.querySelectorAll("[data-newsletter-tab]").forEach(b=>b.classList.toggle("active",b.dataset.newsletterTab===name));document.querySelectorAll("#panel-newsletter .subpanel").forEach(p=>p.classList.toggle("active",p.id==="newsletter-"+name));if(name==="history")nlRequest("/api/admin/newsletter/campaigns").then(d=>renderNewsletterCampaigns(d.campaigns||[])).catch(e=>showToast(e.message));if(name==="subscribers")nlRequest("/api/admin/newsletter/subscribers?status="+encodeURIComponent(document.getElementById("nlSubscriberStatus").value)+"&q="+encodeURIComponent(document.getElementById("nlSubscriberSearch").value.trim())).then(d=>renderNewsletterSubscribers(d.subscribers||[])).catch(e=>showToast(e.message));}
+  document.querySelectorAll("[data-newsletter-tab]").forEach(b=>b.addEventListener("click",()=>nlSelectSubtab(b.dataset.newsletterTab)));
+  document.getElementById("newsletterRefreshBtn").addEventListener("click",loadNewsletter);
+  document.getElementById("nlCampaignRefreshBtn").addEventListener("click",()=>nlRequest("/api/admin/newsletter/campaigns").then(d=>renderNewsletterCampaigns(d.campaigns||[])).catch(e=>showToast(e.message)));
+  document.getElementById("nlSubscriberSearchBtn").addEventListener("click",()=>nlRequest("/api/admin/newsletter/subscribers?status="+encodeURIComponent(document.getElementById("nlSubscriberStatus").value)+"&q="+encodeURIComponent(document.getElementById("nlSubscriberSearch").value.trim())).then(d=>renderNewsletterSubscribers(d.subscribers||[])).catch(e=>showToast(e.message)));
+  document.getElementById("nlSubscriberStatus").addEventListener("change",()=>document.getElementById("nlSubscriberSearchBtn").click());
+  document.getElementById("nlSubscriberSearch").addEventListener("keydown",e=>{if(e.key==="Enter"){e.preventDefault();document.getElementById("nlSubscriberSearchBtn").click();}});
+  document.querySelectorAll("[data-md]").forEach(b=>b.addEventListener("click",()=>{
+    const area=document.getElementById("nlCampaignMessage"),start=area.selectionStart,end=area.selectionEnd,selected=area.value.slice(start,end)||"text";let insert=selected;
+    if(b.dataset.md==="bold")insert=`**${selected}**`;if(b.dataset.md==="italic")insert=`_${selected}_`;if(b.dataset.md==="link"){const url=prompt("Enter a web link (https://…):");if(!url)return;insert=`[${selected}](${url})`;}if(b.dataset.md==="list")insert=selected.split("\n").map(x=>`- ${x}`).join("\n");
+    area.setRangeText(insert,start,end,"end");area.focus();
+  }));
+  // Promotional image: device upload through the existing Cloudinary-backed admin upload service.
+  let nlUploadBusy=false;
+  function nlSyncActionButtons(){["nlSaveDraftBtn","nlPreviewBtn","nlTestBtn","nlSendBtn"].forEach(id=>{const b=document.getElementById(id);if(b)b.disabled=nlUploadBusy;});}
+  const nlBannerField=MSSImageUpload.attach({
+    root:document.getElementById("nlCampaignBannerUpload"),input:document.getElementById("nlCampaignBanner"),
+    endpoint:"/api/admin/newsletter/images",noun:"image",dragDrop:true,retry:true,
+    saveHint:"Uploaded. It will be included in the email when you save or send this campaign.",
+    removedHint:"Image removed. It will not be included in the email.",
+    onBusyChange:busy=>{nlUploadBusy=busy;nlSyncActionButtons();if(busy)nlStatus("Uploading image… saving and sending are paused until it finishes.");else nlStatus("");}
+  });
+  function nlAssertNotUploading(){if(nlUploadBusy||nlBannerField.isBusy())throw new Error("The promotional image is still uploading. Wait for it to finish, then try again.");}
+  async function saveNewsletterDraft(){
+    nlAssertNotUploading();
+    const body=nlGetCampaignBody(),method=nlCurrentCampaignId?"PUT":"POST",url=nlCurrentCampaignId?`/api/admin/newsletter/campaigns/${nlCurrentCampaignId}`:"/api/admin/newsletter/campaigns";
+    const d=await nlRequest(url,{method,body:JSON.stringify(body)});if(d.id)nlCurrentCampaignId=d.id;nlStatus("Draft saved.");return nlCurrentCampaignId;
+  }
+  document.getElementById("nlSaveDraftBtn").addEventListener("click",async()=>{nlStatus("Saving…");try{await saveNewsletterDraft();await loadNewsletter();}catch(e){nlStatus(e.message,true);}});
+  document.getElementById("nlPreviewBtn").addEventListener("click",async()=>{nlStatus("Preparing preview…");try{nlAssertNotUploading();const d=await nlRequest("/api/admin/newsletter/preview",{method:"POST",body:JSON.stringify(nlGetCampaignBody())});document.getElementById("nlPreviewFrame").srcdoc=d.html;nlStatus("Preview ready.");}catch(e){nlStatus(e.message,true);}});
+  document.getElementById("nlTestBtn").addEventListener("click",async e=>{const b=e.currentTarget;b.disabled=true;try{const id=await saveNewsletterDraft();const d=await nlRequest(`/api/admin/newsletter/campaigns/${id}/test`,{method:"POST",body:"{}"});nlStatus(d.message||"Test email accepted by SMTP.");}catch(err){nlStatus(err.message,true);}finally{b.disabled=nlUploadBusy;}});
+  const nlConfirm=document.getElementById("nlSendConfirm");let nlPendingSend=null;
+  document.getElementById("nlSendBtn").addEventListener("click",async e=>{const b=e.currentTarget;b.disabled=true;try{const id=await saveNewsletterDraft(),mode=document.querySelector('input[name="nlRecipientMode"]:checked').value,ids=mode==="selected"?[...nlSelectedSubscribers]:[];if(mode==="selected"&&!ids.length)throw new Error("Select subscribers in the Subscribers tab first.");const count=await nlRequest("/api/admin/newsletter/eligible-count"+(ids.length?`?ids=${encodeURIComponent(ids.join(","))}`:""));if(!count.count)throw new Error("There are no eligible subscribers in this group.");nlPendingSend={id,mode,ids,expectedRecipientCount:Number(count.count)};document.getElementById("nlConfirmSummary").textContent=`Subject: “${nlGetCampaignBody().subject}”. This will queue ${count.count} email(s) to ${mode==="all"?"active, consenting subscribers":"the selected active subscribers"}. Once sent, a campaign cannot be recalled.`;nlConfirm.showModal();}catch(err){nlStatus(err.message,true);}finally{b.disabled=nlUploadBusy;}});
+  document.getElementById("nlConfirmCancel").addEventListener("click",()=>nlConfirm.close());
+  document.getElementById("nlConfirmSend").addEventListener("click",async e=>{if(!nlPendingSend)return;const b=e.currentTarget;b.disabled=true;try{const d=await nlRequest(`/api/admin/newsletter/campaigns/${nlPendingSend.id}/send`,{method:"POST",body:JSON.stringify({mode:nlPendingSend.mode,subscriberIds:nlPendingSend.ids,expectedRecipientCount:nlPendingSend.expectedRecipientCount})});nlConfirm.close();nlStatus(`Campaign queued for ${d.recipientCount} eligible subscribers.`);nlSelectSubtab("history");await loadNewsletter();}catch(err){nlStatus(err.message,true);}finally{b.disabled=false;nlPendingSend=null;}});
+  document.getElementById("nlCampaignsBody").addEventListener("click",()=>{if(nlCampaignPoll)loadNewsletter();});
 
   // ---------- Render everything ----------
   function renderAll(){
@@ -1272,11 +1459,11 @@
     const key = getAdminKey();
     if(!key) return;
     const tbody = document.getElementById("ordersBody");
-    tbody.innerHTML = `<tr class="empty-row"><td colspan="12">Loading…</td></tr>`;
+    tbody.innerHTML = `<tr class="empty-row"><td colspan="13">Loading…</td></tr>`;
     try{
       const res = await fetch("/api/orders", { headers: {} });
       const data = await res.json();
-      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="12">${data.error || "Could not load orders"}</td></tr>`; return; }
+      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="12">${escapeHtml(data.error || "Could not load orders")}</td></tr>`; return; }
       window.__orders = data.orders;
       await loadSms();
       renderOrders();
@@ -1374,6 +1561,7 @@
         <td data-label="Phone">${o.phone ? escapeHtml(o.phone) : "—"}</td>
         <td data-label="Items" style="max-width:260px;">${itemsSummary}</td>
         <td class="price-cell" data-label="Subtotal">${fmt(o.subtotal !== undefined ? o.subtotal : o.total)}</td>
+        <td class="price-cell" data-label="Newsletter offer">${Number(o.newsletterDiscount||0)>0?`-${fmt(o.newsletterDiscount)}${o.newsletterCouponCode?`<div style="font-size:10.5px;color:#888;">${escapeHtml(o.newsletterCouponCode)}</div>`:""}`:"—"}</td>
         <td class="price-cell" data-label="Delivery fee">${deliveryLabel}</td>
         <td class="price-cell" data-label="Total">${fmt(o.total)}${o.amountDue !== undefined && o.amountDue !== o.total ? `<div style="font-size:10.5px;color:#888;">Due: ${fmt(o.amountDue)}</div>` : ""}</td>
         <td data-label="Payment">${paymentLabel}</td>
@@ -1394,12 +1582,20 @@
             body: JSON.stringify({ status: sel.value })
           });
           const data = await res.json();
-          if(!res.ok){ showToast(data.error || "Could not update status"); return; }
           const o = window.__orders.find(x=>x.id===sel.dataset.order);
+          if(!res.ok){
+            if(o) sel.value = o.status;   // the order did NOT change: put the dropdown back so it never shows a status the order doesn't have
+            showToast(data.error || "Could not update status", 8000);   // long enough to read a full explanation
+            return;
+          }
           if(o) o.status = sel.value;
           showToast("Order status updated live");
           setTimeout(async ()=>{ await loadSms(); refreshSmsCell(sel.dataset.order); }, 2500);
-        }catch(e){ showToast("Network error updating status"); }
+        }catch(e){
+          const o = window.__orders.find(x=>x.id===sel.dataset.order);
+          if(o) sel.value = o.status;
+          showToast("Network error updating status");
+        }
       });
     });
   }
@@ -1408,7 +1604,7 @@
     const b=e.target.closest(".order-pdf");if(!b)return;const o=(window.__orders||[]).find(x=>String(x.id)===b.dataset.order);if(!o)return;
     const rowHtml=o.items.map(i=>{const p=PRODUCTS.find(x=>String(x.id)===String(i.productId));const img=p&&p.image?'<img src="'+escapeHtml(cdnImg(p.image,160))+'" style="width:48px;height:48px;object-fit:cover">':'';return '<tr><td>'+img+'</td><td>'+escapeHtml(i.name)+'</td><td>'+i.qty+'</td><td>£'+Number(i.price).toFixed(2)+'</td><td>£'+(i.qty*i.price).toFixed(2)+'</td></tr>';}).join('');
     const w=window.open('','_blank');if(!w){showToast('Allow pop-ups to download this order');return;}
-    const address=o.address||{};const html='<!doctype html><html><head><title>MyShopSwift Order '+escapeHtml(o.id)+'</title><style>body{font:14px Arial;color:#252525;margin:40px}header{display:flex;justify-content:space-between;border-bottom:2px solid #a5482d;padding-bottom:12px}h1{color:#a5482d}table{width:100%;border-collapse:collapse;margin:24px 0}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}.sum{text-align:right;line-height:1.8}@media print{button{display:none}}</style></head><body><header><div><img src="https://myshopswift.co.uk/assets/logo-cropped.jpg" style="height:52px;object-fit:contain"><div>Order summary</div></div><div><b>Order '+escapeHtml(o.id.slice(0,8))+'</b><br>'+new Date(o.createdAt).toLocaleString('en-GB')+'</div></header><h2>Customer</h2><p>'+escapeHtml(o.customerName)+' · '+escapeHtml(o.phone||'')+' · '+escapeHtml(o.customerEmail)+'</p><p>'+escapeHtml(address.line1||'')+' '+escapeHtml(address.line2||'')+'<br>'+escapeHtml(address.city||'')+' '+escapeHtml(address.county||'')+' '+escapeHtml(address.postcode||'')+' '+escapeHtml(address.country||'')+'</p><table><thead><tr><th></th><th>Product</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead><tbody>'+rowHtml+'</tbody></table><div class="sum">Subtotal: £'+Number(o.subtotal||o.total).toFixed(2)+'<br>Delivery: £'+Number(o.deliveryFee||0).toFixed(2)+(o.pointsValue>0?'<br>Points discount: −£'+Number(o.pointsValue).toFixed(2):'')+'<br><b>Total: £'+Number(o.total).toFixed(2)+'</b><br>Payment: '+escapeHtml(o.paymentMethod||'')+'<br>Payment status: '+(o.status==='awaiting_payment'?'Pending':(o.paymentMethod==='cod'?'Not recorded':'Confirmed'))+'<br>Status: '+escapeHtml(o.status||'')+'</div><p>Thank you for shopping with MyShopSwift.</p><button onclick="window.print()">Print / Save as PDF</button></body></html>';
+    const address=o.address||{};const html='<!doctype html><html><head><title>MyShopSwift Order '+escapeHtml(o.id)+'</title><style>body{font:14px Arial;color:#252525;margin:40px}header{display:flex;justify-content:space-between;border-bottom:2px solid #a5482d;padding-bottom:12px}h1{color:#a5482d}table{width:100%;border-collapse:collapse;margin:24px 0}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}.sum{text-align:right;line-height:1.8}@media print{button{display:none}}</style></head><body><header><div><img src="https://myshopswift.co.uk/assets/logo-cropped.jpg" style="height:52px;object-fit:contain"><div>Order summary</div></div><div><b>Order '+escapeHtml(o.id.slice(0,8))+'</b><br>'+new Date(o.createdAt).toLocaleString('en-GB')+'</div></header><h2>Customer</h2><p>'+escapeHtml(o.customerName)+' · '+escapeHtml(o.phone||'')+' · '+escapeHtml(o.customerEmail)+'</p><p>'+escapeHtml(address.line1||'')+' '+escapeHtml(address.line2||'')+'<br>'+escapeHtml(address.city||'')+' '+escapeHtml(address.county||'')+' '+escapeHtml(address.postcode||'')+' '+escapeHtml(address.country||'')+'</p><table><thead><tr><th></th><th>Product</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead><tbody>'+rowHtml+'</tbody></table><div class="sum">Subtotal: £'+Number(o.subtotal||o.total).toFixed(2)+'<br>Newsletter offer: −£'+Number(o.newsletterDiscount||0).toFixed(2)+(o.newsletterCouponCode?' ('+escapeHtml(o.newsletterCouponCode)+')':'')+'<br>Delivery: £'+Number(o.deliveryFee||0).toFixed(2)+(o.pointsValue>0?'<br>Points discount: −£'+Number(o.pointsValue).toFixed(2):'')+'<br><b>Total: £'+Number(o.total).toFixed(2)+'</b><br>Payment: '+escapeHtml(o.paymentMethod||'')+'<br>Payment status: '+(o.status==='awaiting_payment'?'Pending':(o.paymentMethod==='cod'?'Not recorded':'Confirmed'))+'<br>Status: '+escapeHtml(o.status||'')+'</div><p>Thank you for shopping with MyShopSwift.</p><button onclick="window.print()">Print / Save as PDF</button></body></html>';
     w.document.open();w.document.write(html);w.document.close();setTimeout(()=>w.print(),500);
   });
   document.getElementById("ordersBody").addEventListener("click", async (e)=>{
@@ -1439,7 +1635,7 @@
     try{
       const res = await fetch("/api/customers", { headers: {} });
       const data = await res.json();
-      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="5">${data.error || "Could not load customers"}</td></tr>`; return; }
+      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="5">${escapeHtml(data.error || "Could not load customers")}</td></tr>`; return; }
       document.getElementById("customerCount").textContent = `(${data.customers.length})`;
       if(data.customers.length === 0){
         tbody.innerHTML = `<tr class="empty-row"><td colspan="5">No customer accounts yet.</td></tr>`;
@@ -1461,16 +1657,29 @@
     }
   }
   document.getElementById("loadCustomersBtn").addEventListener("click", loadCustomers);
-
+  
   // ---------- Rewards ----------
-  document.querySelectorAll(".subtab-btn").forEach(btn=>{
+  document.querySelectorAll("[data-rewards-tab]").forEach(btn=>{
     btn.addEventListener("click", ()=>{
-      document.querySelectorAll(".subtab-btn").forEach(b=>b.classList.remove("active"));
-      document.querySelectorAll(".subpanel").forEach(p=>p.classList.remove("active"));
+      const rewardsPanel = btn.closest(".panel");
+      if (!rewardsPanel) return;
+
+      rewardsPanel.querySelectorAll("[data-rewards-tab]")
+        .forEach(b=>b.classList.remove("active"));
+
+      rewardsPanel.querySelectorAll(".subpanel")
+        .forEach(p=>p.classList.remove("active"));
+
       btn.classList.add("active");
-      document.getElementById("rewards-"+btn.dataset.rewardsTab).classList.add("active");
+
+      const target = rewardsPanel.querySelector(
+        "#rewards-" + btn.dataset.rewardsTab
+      );
+
+      if (target) target.classList.add("active");
     });
   });
+
 
   async function loadRewardsOverview(){
     const key = getAdminKey();
@@ -1538,7 +1747,7 @@
       const search = document.getElementById("rcSearch").value.trim();
       const res = await fetch("/api/rewards/admin/customers" + (search ? `?search=${encodeURIComponent(search)}` : ""), { headers: {} });
       const data = await res.json();
-      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="6">${data.error || "Could not load customers"}</td></tr>`; return; }
+      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="6">${escapeHtml(data.error || "Could not load customers")}</td></tr>`; return; }
       window.__rewardsCustomers = data.customers;
       document.getElementById("rcCount").textContent = `(${data.customers.length})`;
       if(data.customers.length === 0){
@@ -1596,7 +1805,7 @@
     try{
       const res = await fetch("/api/rewards/admin/transactions", { headers: {} });
       const data = await res.json();
-      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="6">${data.error || "Could not load transactions"}</td></tr>`; return; }
+      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="6">${escapeHtml(data.error || "Could not load transactions")}</td></tr>`; return; }
       document.getElementById("txCount").textContent = `(${data.transactions.length})`;
       const byId = {}; (window.__rewardsCustomers||[]).forEach(c=>byId[c.userId]=c);
       tbody.innerHTML = data.transactions.length === 0 ? `<tr class="empty-row"><td colspan="6">No transactions yet.</td></tr>` :
@@ -1621,7 +1830,7 @@
     try{
       const res = await fetch("/api/rewards/admin/referrals", { headers: {} });
       const data = await res.json();
-      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="5">${data.error || "Could not load referrals"}</td></tr>`; return; }
+      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="5">${escapeHtml(data.error || "Could not load referrals")}</td></tr>`; return; }
       document.getElementById("refCount").textContent = `(${data.referrals.length})`;
       tbody.innerHTML = data.referrals.length === 0 ? `<tr class="empty-row"><td colspan="5">No referrals yet.</td></tr>` :
         data.referrals.map(r => `
@@ -1644,7 +1853,7 @@
     try{
       const res = await fetch("/api/rewards/admin/vouchers", { headers: {} });
       const data = await res.json();
-      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="5">${data.error || "Could not load vouchers"}</td></tr>`; return; }
+      if(!res.ok){ tbody.innerHTML = `<tr class="empty-row"><td colspan="5">${escapeHtml(data.error || "Could not load vouchers")}</td></tr>`; return; }
       document.getElementById("vchCount").textContent = `(${data.vouchers.length})`;
       tbody.innerHTML = data.vouchers.length === 0 ? `<tr class="empty-row"><td colspan="5">No vouchers generated yet.</td></tr>` :
         data.vouchers.map(v => `
@@ -1670,7 +1879,7 @@
     try{
       const res = await fetch("/api/admin/flyers", { headers: {} });
       const data = await res.json();
-      if(!res.ok){ grid.innerHTML = `<p class="hint">${data.error || "Could not load flyers"}</p>`; return; }
+      if(!res.ok){ grid.innerHTML = `<p class="hint">${escapeHtml(data.error || "Could not load flyers")}</p>`; return; }
       window.__flyers = data.flyers;
       renderFlyers();
     }catch(e){ grid.innerHTML = `<p class="hint">Network error loading flyers</p>`; }
@@ -1824,7 +2033,7 @@
     try{
       const res = await fetch(`/api/admin/notifications?filter=${notifFilter}`, { headers: {} });
       const data = await res.json();
-      if(!res.ok){ list.innerHTML = `<div class="notif-empty">${data.error || "Could not load notifications"}</div>`; return; }
+      if(!res.ok){ list.innerHTML = `<div class="notif-empty">${escapeHtml(data.error || "Could not load notifications")}</div>`; return; }
       renderNotifUnreadBadge(data.unreadCount);
       if(data.notifications.length === 0){
         list.innerHTML = `<div class="notif-empty">${notifFilter === "unread" ? "No unread notifications." : "No notifications yet."}</div>`;

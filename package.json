@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node server.js",
     "migrate:images": "node migrate-images-to-cloudinary.js",
-    "test": "node --test tests/cookie-consent.test.js tests/ai-assistant.test.js tests/sms.test.js tests/order-sms.test.js tests/order-email.test.js tests/cloudinary.test.js tests/image-migration.test.js tests/uk-phone.test.js && node tests/e2e-sms-flow.js && node tests/e2e-sms-flow.js --messaging-service && node tests/e2e-sms-flow.js --bad-sid && node tests/e2e-product-images.js && node tests/e2e-product-images.js --no-cloudinary && node tests/e2e-migration-cli.js"
+    "test": "node --test tests/clubcard.test.js tests/fast-picks.test.js tests/cookie-consent.test.js tests/ai-assistant.test.js tests/sms.test.js tests/order-sms.test.js tests/order-email.test.js tests/cloudinary.test.js tests/image-migration.test.js tests/uk-phone.test.js tests/newsletter.test.js tests/rewards-guard.test.js && node tests/e2e-sms-flow.js && node tests/e2e-sms-flow.js --messaging-service && node tests/e2e-sms-flow.js --bad-sid && node tests/e2e-product-images.js && node tests/e2e-product-images.js --no-cloudinary && node tests/e2e-newsletter-image.js && node tests/e2e-hardening.js && node tests/e2e-migration-cli.js",
+    "migrate:clubcards": "node migrate-clubcards.js"
   },
   "engines": {
     "node": ">=18"
