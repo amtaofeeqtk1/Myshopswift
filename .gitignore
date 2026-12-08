@@ -12,3 +12,6 @@ data/backups/
 .DS_Store
 Thumbs.db
 .vscode/
+
+# Expo local development files
+mobile/.expo/
