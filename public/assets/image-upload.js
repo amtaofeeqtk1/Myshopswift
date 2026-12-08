@@ -117,18 +117,23 @@
   // opts: { root, input (hidden input holding the URL), endpoint, onBusyChange(busy) }
   function attach(opts) {
     var root = opts.root, valueInput = opts.input;
-    root.className = "img-up";
+    // Optional wording + behaviour (defaults keep the product/category fields exactly as they were).
+    var noun = opts.noun || "photo";
+    var saveHint = opts.saveHint || "Uploaded. Click Save to keep this photo.";
+    var removedHint = opts.removedHint || "Photo removed. Click Save to apply.";
+    root.className = "img-up" + (opts.dragDrop ? " img-up-dz" : "");
 
     var preview = el("div", "img-up-preview");
     var img = el("img"); img.alt = ""; img.hidden = true;
-    var empty = el("span", "img-up-empty", "No photo");
+    var empty = el("span", "img-up-empty", "No " + noun);
     preview.appendChild(img); preview.appendChild(empty);
 
     var side = el("div", "img-up-side");
     var actions = el("div", "img-up-actions");
-    var chooseBtn = el("button", "btn btn-outline btn-sm", "Choose photo"); chooseBtn.type = "button";
+    var chooseBtn = el("button", "btn btn-outline btn-sm", "Choose " + noun); chooseBtn.type = "button";
     var removeBtn = el("button", "btn btn-danger btn-sm", "Remove"); removeBtn.type = "button";
-    actions.appendChild(chooseBtn); actions.appendChild(removeBtn);
+    var retryBtn = el("button", "btn btn-dark btn-sm", "Retry upload"); retryBtn.type = "button"; retryBtn.hidden = true;
+    actions.appendChild(chooseBtn); actions.appendChild(retryBtn); actions.appendChild(removeBtn);
 
     var progress = el("div", "img-up-progress"); progress.hidden = true;
     progress.setAttribute("role", "progressbar");
@@ -144,14 +149,15 @@
     // Image types only (not "*"), so phones offer the photo library as well as files.
     fileInput.accept = "image/jpeg,image/png,image/webp";
 
-    side.appendChild(actions); side.appendChild(progress); side.appendChild(note); side.appendChild(error);
+    var dropHint = el("div", "img-up-drop", "or drag and drop a JPG, PNG or WebP image here"); dropHint.hidden = !opts.dragDrop;
+    side.appendChild(actions); side.appendChild(dropHint); side.appendChild(progress); side.appendChild(note); side.appendChild(error);
     root.appendChild(preview); root.appendChild(side); root.appendChild(fileInput);
 
-    var busy = false, seq = 0, xhr = null, localUrl = null;
+    var busy = false, seq = 0, xhr = null, localUrl = null, lastFile = null;
 
     function setBusy(b) {
       busy = b;
-      chooseBtn.disabled = b; removeBtn.disabled = b;
+      chooseBtn.disabled = b; removeBtn.disabled = b; retryBtn.disabled = b;
       if (opts.onBusyChange) opts.onBusyChange(b);
     }
     function showError(msg) { error.textContent = msg; error.hidden = !msg; }
@@ -175,18 +181,18 @@
     // Re-draws the field from the hidden input's current value.
     function render(message) {
       var v = valueInput.value.trim();
-      empty.textContent = "No photo";
+      empty.textContent = "No " + noun;
       showPreview(v);
-      chooseBtn.textContent = v ? "Replace photo" : "Choose photo";
+      chooseBtn.textContent = v ? "Replace " + noun : "Choose " + noun;
       removeBtn.hidden = !v;
-      note.textContent = message || (v ? "Current photo" : "");
+      note.textContent = message || (v ? "Current " + noun : "");
     }
 
     function setValue(v) {
       seq++; if (xhr) { xhr.abort(); xhr = null; }
       freeLocalUrl();
       valueInput.value = v || "";
-      setBusy(false); setProgress(null); showError("");
+      setBusy(false); setProgress(null); showError(""); lastFile = null; retryBtn.hidden = true;
       render();
     }
 
@@ -220,6 +226,7 @@
 
     function handleFile(file) {
       showError("");
+      retryBtn.hidden = true;
       var type = fileType(file);
       if (!type) {
         showError("That file type isn't supported. Choose a JPG, PNG or WebP image.");
@@ -231,6 +238,7 @@
         return;
       }
 
+      lastFile = file;
       var mySeq = ++seq;
       var previousValue = valueInput.value;
       freeLocalUrl();
@@ -256,9 +264,10 @@
           setTimeout(function () { if (mySeq === seq) setProgress(null); }, 900);
           valueInput.value = res.data.url;
           valueInput.dispatchEvent(new Event("change", { bubbles: true }));
-          chooseBtn.textContent = "Replace photo";
+          chooseBtn.textContent = "Replace " + noun;
           removeBtn.hidden = false;
-          note.textContent = "Uploaded. Click Save to keep this photo.";
+          retryBtn.hidden = true; lastFile = null;
+          note.textContent = saveHint;
         } else {
           // Upload failed: put the previous photo back so nothing is lost.
           setProgress(null);
@@ -266,6 +275,7 @@
           valueInput.value = previousValue;
           render();
           showError(failureMessage(res));
+          retryBtn.hidden = !(opts.retry && lastFile);   // keep the chosen file so Retry needs no re-pick
         }
       });
     }
@@ -276,13 +286,34 @@
       fileInput.value = ""; // lets the same photo be chosen again after an error
       if (f) handleFile(f);
     });
+    retryBtn.addEventListener("click", function () { if (!busy && lastFile) handleFile(lastFile); });
+    if (opts.dragDrop) {
+      ["dragenter", "dragover"].forEach(function (ev) {
+        root.addEventListener(ev, function (e) {
+          if (!e.dataTransfer || Array.prototype.indexOf.call(e.dataTransfer.types || [], "Files") === -1) return;
+          e.preventDefault(); if (!busy) root.classList.add("img-up-over");
+        });
+      });
+      ["dragleave", "dragend"].forEach(function (ev) {
+        root.addEventListener(ev, function (e) { if (ev === "dragend" || !root.contains(e.relatedTarget)) root.classList.remove("img-up-over"); });
+      });
+      root.addEventListener("drop", function (e) {
+        e.preventDefault(); root.classList.remove("img-up-over");
+        if (busy) return;
+        var files = e.dataTransfer && e.dataTransfer.files;
+        if (!files || !files.length) return;
+        if (files.length > 1) { showError("Drop one image at a time."); return; }
+        handleFile(files[0]);
+      });
+    }
     removeBtn.addEventListener("click", function () {
       if (busy) return;
+      lastFile = null; retryBtn.hidden = true;
       freeLocalUrl();
       valueInput.value = "";
       valueInput.dispatchEvent(new Event("change", { bubbles: true }));
       showError("");
-      render("Photo removed. Click Save to apply.");
+      render(removedHint);
     });
 
     render();

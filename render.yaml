@@ -3,13 +3,16 @@
 # this file. You'll still need to set DATABASE_URL, ADMIN_EMAIL (see .env.example),
 # STRIPE_SECRET_KEY, STRIPE_WEBHOOK_SECRET, PUBLIC_URL, OPENAI_API_KEY and (for customer
 # SMS) TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM, and (for image uploads)
-# CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET yourself in the
+# CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET, and (for emails:
+# verification, order confirmations, password resets, newsletters) SMTP_HOST, SMTP_PORT,
+# SMTP_SECURE, SMTP_USER, SMTP_PASS and EMAIL_FROM yourself in the
 # Render dashboard after it's created, since real secrets should never live
 # in a committed file.
 #
 # No persistent disk needed — every piece of data this app stores (users,
 # sessions, orders, products, rewards, notifications, password resets,
-# contact messages, and flyer images) lives in PostgreSQL. That works fine
+# contact messages, and image references) lives in PostgreSQL (the image files
+# themselves are in Cloudinary). That works fine
 # on Render's free plan, which has no persistent disk at all: nothing here
 # depends on the local filesystem surviving a redeploy or a spin-down.
 services:
@@ -49,4 +52,26 @@ services:
       - key: CLOUDINARY_API_KEY
         sync: false
       - key: CLOUDINARY_API_SECRET
+        sync: false
+      # Email delivery (without these, no customer or newsletter email is sent)
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_SECURE
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASS
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: CONTACT_INBOX_EMAIL
+        sync: false
+      # Newsletter delivery tuning (optional; defaults are used when unset)
+      - key: NEWSLETTER_DELIVERY_WEBHOOK_SECRET
+        sync: false
+      - key: NEWSLETTER_SEND_INTERVAL_MS
+        sync: false
+      - key: NEWSLETTER_RETRY_LIMIT
         sync: false
