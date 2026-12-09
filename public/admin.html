@@ -141,6 +141,7 @@
   .field textarea{resize:vertical;min-height:60px;font-family:inherit;}
   .field-row{display:flex;gap:12px;}
   .field-row .field{flex:1;}
+  .product-variation-row{grid-template-columns:1.2fr 1fr .8fr 1fr auto;}
   .modal-foot{padding:16px 22px 22px;display:flex;gap:10px;justify-content:flex-end;border-top:1px solid var(--line);}
   .hint{font-size:11.5px;color:#888;margin-top:4px;}
   .brand-entry{display:flex;gap:8px;align-items:center;}
@@ -176,6 +177,7 @@
   .img-up-dz.img-up-over{border-color:var(--ochre);background:var(--paper-2);}
   .img-up-drop{font-size:12px;color:#666;margin-top:8px;}
   @media (max-width:720px){.img-up-drop{display:none;}}
+  @media (max-width:600px){.product-variation-row{grid-template-columns:1fr 1fr;}.product-variation-row button{grid-column:1/-1;}}
   /* display:flex/block above would otherwise override the [hidden] attribute */
   .img-up [hidden],.img-up-progress[hidden]{display:none !important;}
 
@@ -642,7 +644,7 @@
       </div>
       <div class="field-row">
         <div class="field">
-          <label>Price (£)</label>
+          <label>Price (£, used when size variations are disabled)</label>
           <input type="number" id="pPrice" step="0.01" min="0" placeholder="9.99">
         </div>
         <div class="field">
@@ -650,6 +652,15 @@
           <input type="number" id="pOldPrice" step="0.01" min="0" placeholder="Leave blank if no discount">
         </div>
       </div>
+      <fieldset class="field" style="border:1px solid var(--line);padding:14px;border-radius:8px;">
+        <legend style="padding:0 6px;font-weight:700;">Product Variations / Sizes</legend>
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;"><input type="checkbox" id="pHasVariations"> Enable size variations with individual prices and stock</label>
+        <div id="pVariationEditor" hidden>
+          <div class="hint">Each size has its own price and stock. A size with zero stock cannot be purchased.</div>
+          <div id="pVariationRows" style="display:grid;gap:8px;margin:10px 0;"></div>
+          <button class="btn btn-outline btn-sm" type="button" id="addVariationBtn">+ Add size</button>
+        </div>
+      </fieldset>
       <div class="field">
         <label>Badge tag (optional)</label>
         <select id="pTag">
@@ -1296,6 +1307,28 @@
 
   // ---------- Product modal ----------
   const productModal = document.getElementById("productModalOverlay");
+  let editingProductVariations = [];
+  const variationToggle = document.getElementById("pHasVariations");
+  const variationEditor = document.getElementById("pVariationEditor");
+  const variationRows = document.getElementById("pVariationRows");
+  function renderProductVariations(){
+    variationToggle.checked = editingProductVariations.enabled;
+    variationEditor.hidden = !variationToggle.checked;
+    variationRows.innerHTML = "";
+    editingProductVariations.items.forEach((v,index)=>{
+      const row=document.createElement("div");
+      row.className="product-variation-row";row.style.cssText="display:grid;gap:6px;align-items:end";
+      row.innerHTML=`<label class="field" style="margin:0">Size<input data-size type="text" maxlength="80" placeholder="e.g. 1.5kg" value="${escapeHtml(v.size||"")}"></label><label class="field" style="margin:0">Price (£)<input data-price type="number" min="0" step="0.01" value="${Number(v.price)||0}"></label><label class="field" style="margin:0">Stock<input data-stock type="number" min="0" step="1" value="${Number(v.stock)||0}"></label><label class="field" style="margin:0">Status<select data-available><option value="yes" ${v.available===false?"":"selected"}>Available</option><option value="no" ${v.available===false?"selected":""}>Unavailable</option></select></label><button class="btn btn-outline btn-sm" type="button" aria-label="Delete size">Delete</button>`;
+      row.querySelector("[data-size]").addEventListener("input",e=>v.size=e.target.value);
+      row.querySelector("[data-price]").addEventListener("input",e=>v.price=e.target.value===""?NaN:Number(e.target.value));
+      row.querySelector("[data-stock]").addEventListener("input",e=>v.stock=e.target.value===""?NaN:Number(e.target.value));
+      row.querySelector("[data-available]").addEventListener("change",e=>v.available=e.target.value==="yes");
+      row.querySelector("button").addEventListener("click",()=>{editingProductVariations.items.splice(index,1);renderProductVariations();});
+      variationRows.appendChild(row);
+    });
+  }
+  variationToggle.addEventListener("change",()=>{editingProductVariations.enabled=variationToggle.checked;renderProductVariations();});
+  document.getElementById("addVariationBtn").addEventListener("click",()=>{editingProductVariations.items.push({size:"",price:0,stock:0,available:true});renderProductVariations();});
   function openProductModal(id){
     editingProductId = id || null;
     populateCategorySelect();
@@ -1312,6 +1345,7 @@
       document.getElementById("pDescription").value = p.description || "";
       document.getElementById("pAvailability").value = p.available===false ? "sold_out" : "available";
       editingProductBrands = Array.isArray(p.brands) ? p.brands.map(b=>String(b).trim()).filter(Boolean) : [];
+      editingProductVariations = {enabled:Array.isArray(p.variations)&&p.variations.length>0,items:(p.variations||[]).map(v=>({...v}))};
     } else {
       document.getElementById("productModalTitle").textContent = "Add product";
       document.getElementById("pName").value = "";
@@ -1323,7 +1357,9 @@
       document.getElementById("pDescription").value = "";
       document.getElementById("pAvailability").value = "available";
       editingProductBrands = [];
+      editingProductVariations = {enabled:false,items:[]};
     }
+    renderProductVariations();
     renderProductBrandTags();
     document.getElementById("pBrandInput").value = "";
     pImageField.setValue(document.getElementById("pImage").value); // shows the current photo (or none)
@@ -1342,18 +1378,22 @@
     const description = document.getElementById("pDescription").value.trim() || undefined;
     const available = document.getElementById("pAvailability").value !== "sold_out";
     const brands = [...editingProductBrands];
+    const variations = editingProductVariations.enabled ? editingProductVariations.items.map(v=>({...v,size:String(v.size||"").trim(),price:Number(v.price),stock:Number(v.stock)})) : [];
+    const cataloguePrice=variations.length?Math.min(...variations.map(v=>v.price)):price;
 
     if(!name){ showToast("Give the product a name"); return; }
     if(!cat){ showToast("Add a category first"); return; }
     if(isNaN(price) || price < 0){ showToast("Enter a valid price"); return; }
+    if(editingProductVariations.enabled && (!variations.length || variations.some(v=>!v.size||!Number.isFinite(v.price)||v.price<0||Math.round(v.price*100)!==v.price*100||!Number.isSafeInteger(v.stock)||v.stock<0))){ showToast("Add a name, price to the nearest penny, and whole-number stock for every size"); return; }
+    if(editingProductVariations.enabled && new Set(variations.map(v=>v.size.toLowerCase())).size!==variations.length){ showToast("Each size needs a unique name"); return; }
 
     if(editingProductId){
       const p = PRODUCTS.find(x=>x.id===editingProductId);
-      Object.assign(p, { name, cat, icon, image, price, old, tag, description, brands, available });
+      Object.assign(p, { name, cat, icon, image, price:cataloguePrice, old, tag, description, brands, available, variations });
       if(!image) delete p.image;
       if(!description) delete p.description;
     } else {
-      PRODUCTS.push({ id: nextProductId++, name, cat, icon, image, price, old, tag, description, brands, available });
+      PRODUCTS.push({ id: nextProductId++, name, cat, icon, image, price:cataloguePrice, old, tag, description, brands, available, variations });
     }
     productModal.classList.remove("active");
     renderProducts();
@@ -1537,6 +1577,7 @@
         const product=PRODUCTS.find(p=>String(p.id)===String(i.productId));
         const thumb=product&&product.image?`<img src="${escapeHtml(cdnImg(product.image,120))}" alt="" style="width:36px;height:36px;object-fit:cover;border-radius:5px;vertical-align:middle;margin-right:6px;">`:"";
         const bits = [`<div>${thumb}${i.qty}× ${escapeHtml(i.name)}</div>`];
+        if(i.size) bits.push(`<div style="font-size:10.5px;color:#444;">Size: ${escapeHtml(i.size)}</div>`);
         if(i.brand) bits.push(`<div style="font-size:10.5px;color:#444;">Brand: ${escapeHtml(i.brand)}</div>`);
         if(i.replacement){
           bits.push(`<div style="font-size:10.5px;color:var(--rust);">If unavailable: ${escapeHtml(REPLACEMENT_LABELS[i.replacement] || i.replacement)}</div>`);
@@ -1602,7 +1643,7 @@
 
   document.getElementById("ordersBody").addEventListener("click",e=>{
     const b=e.target.closest(".order-pdf");if(!b)return;const o=(window.__orders||[]).find(x=>String(x.id)===b.dataset.order);if(!o)return;
-    const rowHtml=o.items.map(i=>{const p=PRODUCTS.find(x=>String(x.id)===String(i.productId));const img=p&&p.image?'<img src="'+escapeHtml(cdnImg(p.image,160))+'" style="width:48px;height:48px;object-fit:cover">':'';return '<tr><td>'+img+'</td><td>'+escapeHtml(i.name)+'</td><td>'+i.qty+'</td><td>£'+Number(i.price).toFixed(2)+'</td><td>£'+(i.qty*i.price).toFixed(2)+'</td></tr>';}).join('');
+    const rowHtml=o.items.map(i=>{const p=PRODUCTS.find(x=>String(x.id)===String(i.productId));const img=p&&p.image?'<img src="'+escapeHtml(cdnImg(p.image,160))+'" style="width:48px;height:48px;object-fit:cover">':'';return '<tr><td>'+img+'</td><td>'+escapeHtml(i.name)+(i.size?'<br><small>Size: '+escapeHtml(i.size)+'</small>':'')+'</td><td>'+i.qty+'</td><td>£'+Number(i.price).toFixed(2)+'</td><td>£'+(i.qty*i.price).toFixed(2)+'</td></tr>';}).join('');
     const w=window.open('','_blank');if(!w){showToast('Allow pop-ups to download this order');return;}
     const address=o.address||{};const html='<!doctype html><html><head><title>MyShopSwift Order '+escapeHtml(o.id)+'</title><style>body{font:14px Arial;color:#252525;margin:40px}header{display:flex;justify-content:space-between;border-bottom:2px solid #a5482d;padding-bottom:12px}h1{color:#a5482d}table{width:100%;border-collapse:collapse;margin:24px 0}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}.sum{text-align:right;line-height:1.8}@media print{button{display:none}}</style></head><body><header><div><img src="https://myshopswift.co.uk/assets/logo-cropped.jpg" style="height:52px;object-fit:contain"><div>Order summary</div></div><div><b>Order '+escapeHtml(o.id.slice(0,8))+'</b><br>'+new Date(o.createdAt).toLocaleString('en-GB')+'</div></header><h2>Customer</h2><p>'+escapeHtml(o.customerName)+' · '+escapeHtml(o.phone||'')+' · '+escapeHtml(o.customerEmail)+'</p><p>'+escapeHtml(address.line1||'')+' '+escapeHtml(address.line2||'')+'<br>'+escapeHtml(address.city||'')+' '+escapeHtml(address.county||'')+' '+escapeHtml(address.postcode||'')+' '+escapeHtml(address.country||'')+'</p><table><thead><tr><th></th><th>Product</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead><tbody>'+rowHtml+'</tbody></table><div class="sum">Subtotal: £'+Number(o.subtotal||o.total).toFixed(2)+'<br>Newsletter offer: −£'+Number(o.newsletterDiscount||0).toFixed(2)+(o.newsletterCouponCode?' ('+escapeHtml(o.newsletterCouponCode)+')':'')+'<br>Delivery: £'+Number(o.deliveryFee||0).toFixed(2)+(o.pointsValue>0?'<br>Points discount: −£'+Number(o.pointsValue).toFixed(2):'')+'<br><b>Total: £'+Number(o.total).toFixed(2)+'</b><br>Payment: '+escapeHtml(o.paymentMethod||'')+'<br>Payment status: '+(o.status==='awaiting_payment'?'Pending':(o.paymentMethod==='cod'?'Not recorded':'Confirmed'))+'<br>Status: '+escapeHtml(o.status||'')+'</div><p>Thank you for shopping with MyShopSwift.</p><button onclick="window.print()">Print / Save as PDF</button></body></html>';
     w.document.open();w.document.write(html);w.document.close();setTimeout(()=>w.print(),500);

@@ -117,13 +117,13 @@ const STATUS_INFO = {
 function orderItemsRowsHtml(items) {
   return (items || []).map(i => `
       <tr>
-        <td style="padding:4px 8px;border-bottom:1px solid #eee;">${i.qty}× ${escapeHtml(i.name)}${i.brand ? ` (${escapeHtml(i.brand)})` : ""}</td>
+        <td style="padding:4px 8px;border-bottom:1px solid #eee;">${i.qty}× ${escapeHtml(i.name)}${i.size ? ` — ${escapeHtml(i.size)}` : ""}${i.brand ? ` (${escapeHtml(i.brand)})` : ""}</td>
         <td style="padding:4px 8px;border-bottom:1px solid #eee;text-align:right;">${fmtGBP(i.price * i.qty)}</td>
       </tr>`).join("");
 }
 
 function orderItemsLinesText(items) {
-  return (items || []).map(i => `  ${i.qty} x ${i.name}${i.brand ? ` (${i.brand})` : ""} — ${fmtGBP(i.price * i.qty)}`).join("\n");
+  return (items || []).map(i => `  ${i.qty} x ${i.name}${i.size ? ` — ${i.size}` : ""}${i.brand ? ` (${i.brand})` : ""} — ${fmtGBP(i.price * i.qty)}`).join("\n");
 }
 
 // order is the app's internal order object (camelCase fields), the same

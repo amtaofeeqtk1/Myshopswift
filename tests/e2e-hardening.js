@@ -53,6 +53,7 @@ state.productImages.set(LEGACY_PRODUCT_ID, { id: LEGACY_PRODUCT_ID, mime_type: "
 state.flyers.set(LEGACY_FLYER_ID, { id: LEGACY_FLYER_ID, original_name: "old.gif", mime_type: "image/gif", image_data: legacyFlyerBytes, image_url: null, display_order: 0, created_at: new Date().toISOString() });
 const store = {
   categories: [{ id: "gadgets", name: "Gadgets", icon: "", image: "assets/categories/gadgets.jpeg" }],
+  productVariations: [],
   products: [
     { id: 1, name: "Rice", category: "Gadgets", price: "10.00", old_price: null, icon: "", tag: "", image: "assets/products/legacy-rice.jpg", description: "", brands: [] },
     { id: 2, name: "Beans", category: "Gadgets", price: "4.00", old_price: null, icon: "", tag: "", image: `/uploads/products/${LEGACY_PRODUCT_ID}.jpg`, description: "", brands: [] }
@@ -65,10 +66,12 @@ async function otherQuery(sql, params = []) {
   if (q.includes("CREATE TABLE IF NOT EXISTS") || /^(CREATE (UNIQUE )?INDEX|ALTER TABLE)/.test(q)) return { rows: [] };
   if (q.startsWith("SELECT * FROM categories")) return { rows: store.categories.map(c => ({ ...c })) };
   if (q.startsWith("SELECT * FROM products")) return { rows: store.products.map(p => ({ ...p })) };
+  if (q.startsWith("SELECT * FROM product_variations")) return { rows: store.productVariations.map(v=>({...v})) };
   if (q.startsWith("SELECT token FROM admin_sessions")) return { rows: params[0] === "admintoken" ? [{ token: "admintoken" }] : [] };
   if (q.includes("FROM sessions s JOIN users u")) return { rows: params[0] === "usertoken" ? [{ id: "u1", name: "Cust", email: "c@x.com", phone: "", email_verified: true, created_at: new Date() }] : [] };
   if (q.startsWith("DELETE FROM categories WHERE id != ALL")) { store.categories = store.categories.filter(c => params[0].includes(c.id)); return { rows: [] }; }
   if (q.startsWith("DELETE FROM products WHERE id != ALL")) { store.products = store.products.filter(p => params[0].includes(p.id)); return { rows: [] }; }
+  if (q.startsWith("DELETE FROM product_variations WHERE product_id = $1")) { store.productVariations=store.productVariations.filter(v=>v.product_id!==params[0]);return {rows:[]}; }
   if (q.startsWith("INSERT INTO categories")) {
     const [id, name, icon, image] = params; const i = store.categories.findIndex(c => c.id === id);
     const row = { id, name, icon, image }; if (i >= 0) store.categories[i] = row; else store.categories.push(row); return { rows: [] };
@@ -78,6 +81,8 @@ async function otherQuery(sql, params = []) {
     const row = { id, name, category, price: String(price), old_price, icon, tag, image, description, brands: JSON.parse(brands), available:available!==false };
     const i = store.products.findIndex(p => p.id === id); if (i >= 0) store.products[i] = row; else store.products.push(row); return { rows: [] };
   }
+  if (q.startsWith("INSERT INTO product_variations")) { const [id,product_id,size_name,price,stock_quantity,available]=params;store.productVariations.push({id,product_id,size_name,price,stock_quantity,available});return {rows:[]}; }
+  if (q.startsWith("SELECT setval(pg_get_serial_sequence('product_variations'")) return {rows:[]};
   throw new Error("fake db: unmocked SQL: " + q.slice(0, 100));
 }
 const fakeDb = makeDb(state, otherQuery);

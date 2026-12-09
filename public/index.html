@@ -300,6 +300,10 @@
   .add-btn.sold-out{width:auto;min-width:76px;padding:0 8px;background:#6b7280;font-size:10px;font-weight:700;letter-spacing:.04em;cursor:not-allowed;}
   .add-btn:disabled{opacity:1;}
   .po-sold-out{padding:10px 12px;background:#fff0eb;border-left:3px solid var(--rust);color:#9d2f12;font-weight:600;font-size:13px;}
+  .po-variation-buttons{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+  .po-variation{border:1px solid #aaa;border-radius:4px;background:#fff;color:var(--ink);padding:9px 14px;cursor:pointer;font:inherit}
+  .po-variation.selected{border:2px solid var(--ink);padding:8px 13px}
+  .po-variation.unavailable{color:#888;background:#f4f4f4;text-decoration:line-through;cursor:not-allowed}
   .cart-unavailable{padding:10px 12px;background:#fff0eb;border:1px solid #efb3a0;color:#8d2e14;font-size:12.5px;line-height:1.5;margin:8px 0;}
   .prod-body{padding:14px 14px 16px;display:flex;flex-direction:column;gap:8px;flex:1;}
   .prod-body .cat-label{
@@ -994,6 +998,7 @@
         </div>
       </div>
       <div class="po-sold-out" id="poSoldOutNotice" role="status" hidden>This product is sold out and cannot be added to your basket.</div>
+      <div class="field" id="poVariationField" hidden><label>Size</label><div id="poVariationButtons" class="po-variation-buttons" role="group" aria-label="Choose product size"></div><div id="poVariationStock" class="hint" role="status" aria-live="polite"></div></div>
 
       <div class="field">
         <label>Quantity</label>
@@ -1269,7 +1274,10 @@
   function productCard(p){
     const card = document.createElement("div");
     card.className = "prod-card";
-    const soldOut = p.available === false;
+    const pricedVariations=(p.variations||[]).filter(v=>v.available!==false&&Number(v.stock)>0);
+    const soldOut = p.available === false || (Array.isArray(p.variations)&&p.variations.length>0&&!pricedVariations.length);
+    const prices=pricedVariations.map(v=>Number(v.price)).sort((a,b)=>a-b);
+    const priceLabel=prices.length>1&&prices[0]!==prices[prices.length-1]?`${fmt(prices[0])} – ${fmt(prices[prices.length-1])}`:fmt(prices[0]??p.price);
     const media = p.image
       ? `<img src="${escapeHtml(cdnImg(p.image, 640))}" alt="${escapeHtml(p.name)}" style="width:100%;height:100%;object-fit:cover;">`
       : `<span style="font-size:44px;">${p.icon}</span>`;
@@ -1284,8 +1292,8 @@
         <h4>${escapeHtml(p.name)}</h4>
         <div class="prod-foot">
           <div class="price-block">
-            ${p.old ? `<span class="price-old">${fmt(p.old)}</span>` : ""}
-            <span class="price">${fmt(p.price)}</span>
+            ${p.old && !p.variations?.length ? `<span class="price-old">${fmt(p.old)}</span>` : ""}
+            <span class="price">${priceLabel}</span>
           </div>
           <button class="add-btn${soldOut ? " sold-out" : ""}" aria-label="${soldOut ? "Sold out" : `Add ${escapeHtml(p.name)} to basket`}" data-id="${p.id}" ${soldOut ? "disabled" : ""}>${soldOut ? "SOLD OUT" : "+"}</button>
         </div>
@@ -1415,12 +1423,15 @@
   let toastTimer;
 
   function unavailableCartProducts(){
-    return [...new Set(cart.map(line=>PRODUCTS.find(product=>String(product.id)===String(line.productId))).filter(product=>product&&product.available===false).map(product=>product.name))];
+    return [...new Set(cart.map(line=>{const p=PRODUCTS.find(x=>String(x.id)===String(line.productId));const v=p?.variations?.find(x=>Number(x.id)===Number(line.variationId));return p&&(p.available===false||(line.variationId&&(!v||v.available===false||Number(v.stock)<line.qty)))?p.name+(line.size?` (${line.size})`:""):null;}).filter(Boolean))];
   }
 
   function changeQty(lineId, delta){
     const line = cart.find(l=>l.lineId===lineId);
     if(!line) return;
+    const p=PRODUCTS.find(x=>String(x.id)===String(line.productId));
+    const variation=p?.variations?.find(v=>Number(v.id)===Number(line.variationId));
+    if(delta>0&&line.variationId&&variation&&line.qty>=Number(variation.stock)){showToast("Only the available size stock can be added");return;}
     line.qty += delta;
     if(line.qty <= 0) cart = cart.filter(l=>l.lineId!==lineId);
     renderCart();
@@ -1447,10 +1458,13 @@
       cart.forEach(line=>{
         const p = PRODUCTS.find(x=>x.id===line.productId);
         if(!p) return;
-        const soldOut=p.available===false;
+        const variation=(p.variations||[]).find(v=>Number(v.id)===Number(line.variationId));
+        const linePrice=variation?Number(variation.price):Number(p.price);
+        const soldOut=p.available===false||(line.variationId&&(!variation||variation.available===false||Number(variation.stock)<line.qty));
         totalQty += line.qty;
-        totalPrice += line.qty * p.price;
+        totalPrice += line.qty * linePrice;
         const metaBits = [];
+        if(line.size) metaBits.push(`<div><strong>Size:</strong> ${escapeHtml(line.size)}</div>`);
         if(line.brand) metaBits.push(`<div><strong>Brand:</strong> ${escapeHtml(line.brand)}</div>`);
         if(line.replacement) metaBits.push(`<div><strong>If unavailable:</strong> ${escapeHtml(REPLACEMENT_LABELS[line.replacement] || line.replacement)}</div>`);
         if(line.note) metaBits.push(`<div><strong>Note:</strong> ${escapeHtml(line.note)}</div>`);
@@ -1461,7 +1475,7 @@
           <div class="ci-body">
             <h5>${escapeHtml(p.name)}</h5>
             ${soldOut?`<div class="cart-unavailable" role="status">Sold out — remove this item before checkout.</div>`:""}
-            <span class="ci-unit-price">${fmt(p.price)}</span>
+            <span class="ci-unit-price">${fmt(linePrice)}</span>
             ${metaBits.length ? `<div class="ci-meta">${metaBits.join("")}<button type="button" class="ci-edit-options">Edit options</button></div>` : `<button type="button" class="ci-edit-options" style="margin-top:6px;">Add replacement/note</button>`}
             <div class="ci-controls">
               <button class="ci-remove" aria-label="Remove item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m2 0-.8 12.2a2 2 0 0 1-2 1.8H9.8a2 2 0 0 1-2-1.8L7 7"/></svg></button>
@@ -1488,6 +1502,7 @@
   // ---------- Product options modal (shown before anything is added to the basket) ----------
   const productOptionsOverlay = document.getElementById("productOptionsOverlay");
   let poProduct = null;
+  let poVariation = null;
   let poQty = 1;
   let poEditingLineId = null; // set when editing an existing cart line instead of adding a new one
 
@@ -1496,13 +1511,16 @@
     if(!poProduct) return;
     poEditingLineId = editingLineId || null;
     const existingLine = poEditingLineId ? cart.find(l=>l.lineId===poEditingLineId) : null;
+    const variations=Array.isArray(poProduct.variations)?poProduct.variations:[];
+    poVariation=variations.find(v=>existingLine&&Number(v.id)===Number(existingLine.variationId))||variations.find(v=>v.available!==false&&Number(v.stock)>0)||variations[0]||null;
 
     poQty = existingLine ? existingLine.qty : 1;
     document.getElementById("poThumb").innerHTML = poProduct.image
       ? `<img src="${escapeHtml(cdnImg(poProduct.image, 800))}" alt="${escapeHtml(poProduct.name)}">`
       : `<span>${poProduct.icon||""}</span>`;
     document.getElementById("poName").textContent = poProduct.name;
-    document.getElementById("poUnitPrice").textContent = fmt(poProduct.price) + " each";
+    renderPoVariations();
+    document.getElementById("poUnitPrice").textContent = fmt(poCurrentPrice()) + " each";
     const descField = document.getElementById("poDescriptionField");
     if(poProduct.description){
       document.getElementById("poDescription").textContent = poProduct.description;
@@ -1533,11 +1551,22 @@
     productOptionsOverlay.classList.remove("active");
     poProduct = null;
     poEditingLineId = null;
+    poVariation = null;
+  }
+  function poCurrentPrice(){return poVariation?Number(poVariation.price):Number(poProduct?.price||0);}
+  function poVariationAvailable(v){return !!v&&v.available!==false&&Number(v.stock)>0;}
+  function renderPoVariations(){
+    const variations=Array.isArray(poProduct?.variations)?poProduct.variations:[];
+    const field=document.getElementById("poVariationField"),buttons=document.getElementById("poVariationButtons"),stock=document.getElementById("poVariationStock");
+    field.hidden=!variations.length;buttons.innerHTML="";
+    if(!variations.length){stock.textContent="";return;}
+    variations.forEach(v=>{const available=poVariationAvailable(v),button=document.createElement("button"),selected=poVariation&&Number(poVariation.id)===Number(v.id);button.type="button";button.className="po-variation"+(selected?" selected":"")+(!available?" unavailable":"");button.textContent=v.size+(available?"":" · Out of stock");button.disabled=!available;button.setAttribute("aria-pressed",selected?"true":"false");button.addEventListener("click",()=>{poVariation=v;poQty=1;renderPoVariations();document.getElementById("poUnitPrice").textContent=fmt(poCurrentPrice())+" each";updatePoQtyUI();});buttons.appendChild(button);});
+    stock.textContent=poVariation?(poVariationAvailable(poVariation)?`${poVariation.size} selected · In stock`:`${poVariation.size} · Out of stock`):"Choose an available size";
   }
   function updatePoQtyUI(){
     document.getElementById("poQtyValue").textContent = poQty;
-    const lineTotal = poProduct.price * poQty;
-    document.getElementById("poLineTotal").textContent = `${poQty} × ${fmt(poProduct.price)} = ${fmt(lineTotal)}`;
+    const lineTotal = poCurrentPrice() * poQty;
+    document.getElementById("poLineTotal").textContent = `${poQty} × ${fmt(poCurrentPrice())} = ${fmt(lineTotal)}`;
     document.getElementById("poConfirmBtn").textContent = poEditingLineId
       ? `Update item: ${fmt(lineTotal)}`
       : `Add ${poQty} to basket: ${fmt(lineTotal)}`;
@@ -1545,8 +1574,9 @@
   }
   function updatePoAvailabilityUI(){
     if(!poProduct)return;
-    const soldOut=poProduct.available===false;
-    document.getElementById("poSoldOutNotice").hidden=!soldOut;
+    const hasVariations=Array.isArray(poProduct.variations)&&poProduct.variations.length>0;
+    const soldOut=poProduct.available===false||(hasVariations&&!poVariationAvailable(poVariation));
+    const notice=document.getElementById("poSoldOutNotice");notice.hidden=!soldOut;notice.textContent=hasVariations?(poVariation?`${poVariation.size} is out of stock.`:"Choose an available size to add this product."):"This product is sold out and cannot be added to your basket.";
     const confirm=document.getElementById("poConfirmBtn");
     confirm.disabled=soldOut;
     if(soldOut)confirm.textContent="SOLD OUT";
@@ -1555,7 +1585,8 @@
     if(poQty > 1){ poQty--; updatePoQtyUI(); }
   });
   document.getElementById("poQtyPlus").addEventListener("click", ()=>{
-    poQty++; updatePoQtyUI();
+    const max=poVariation?Number(poVariation.stock):99;
+    if(poQty<max){poQty++;updatePoQtyUI();}
   });
   document.querySelectorAll("[data-close-product-options]").forEach(el=>{
     el.addEventListener("click", closeProductOptions);
@@ -1568,6 +1599,7 @@
     if(!poProduct) return;
     const currentProduct=PRODUCTS.find(p=>String(p.id)===String(poProduct.id));
     if(!currentProduct||currentProduct.available===false){showToast(`${poProduct.name} is sold out`);updatePoAvailabilityUI();return;}
+    if(Array.isArray(currentProduct.variations)&&currentProduct.variations.length){const currentVariation=currentProduct.variations.find(v=>Number(v.id)===Number(poVariation?.id));if(!currentVariation||currentVariation.available===false||Number(currentVariation.stock)<poQty){showToast("That size is no longer available in the selected quantity");refreshLiveCatalogue();return;}}
     const replacement = document.getElementById("poReplacement").value;
     const note = document.getElementById("poNote").value.trim().slice(0, 300);
     const availableBrands = Array.isArray(poProduct.brands) ? poProduct.brands.map(b => String(b).trim()).filter(Boolean) : [];
@@ -1588,6 +1620,8 @@
       const line = cart.find(l=>l.lineId===poEditingLineId);
       if(line){
         line.qty = poQty;
+        line.variationId = poVariation?.id||null;
+        line.size = poVariation?.size||"";
         line.brand = brand;
         line.replacement = replacement;
         line.note = note;
@@ -1602,14 +1636,17 @@
     // same instruction) already exists — otherwise it's a distinct decision
     // and must stay its own basket line, per spec.
     const existing = cart.find(l =>
-      l.productId === poProduct.id && l.brand === brand && l.replacement === replacement && l.note === note
+      l.productId === poProduct.id && Number(l.variationId||0)===Number(poVariation?.id||0) && l.brand === brand && l.replacement === replacement && l.note === note
     );
+    if(poVariation&&poVariationAvailable(poVariation)&&(existing?.qty||0)+poQty>Number(poVariation.stock)){showToast(`Only ${poVariation.stock} of ${poVariation.size} are available`);return;}
     if(existing){
       existing.qty += poQty;
     } else {
       cart.push({
         lineId: "line-" + (lineIdCounter++),
         productId: poProduct.id,
+        variationId: poVariation?.id||null,
+        size: poVariation?.size||"",
         qty: poQty,
         brand,
         replacement,
@@ -1633,6 +1670,7 @@
     addItem({ productId, qty, brand }){
       const p = PRODUCTS.find(x=>x.id===productId);
       if(!p) return { ok:false, error:"That product is no longer available. Please refresh the page." };
+      if(Array.isArray(p.variations)&&p.variations.length)return {ok:false,error:"Please open this product and choose a size before adding it to your basket."};
       if(p.available===false)return {ok:false,error:`${p.name} is sold out. Please choose another product.`};
       const q = Number(qty);
       if(!Number.isInteger(q) || q < 1 || q > ASSISTANT_MAX_QTY) return { ok:false, error:`Please choose a quantity from 1 to ${ASSISTANT_MAX_QTY}.` };
@@ -1644,7 +1682,7 @@
       } else {
         chosen = "";
       }
-      const existing = cart.find(l => l.productId === p.id && l.brand === chosen && l.replacement === "" && l.note === "");
+      const existing = cart.find(l => l.productId === p.id && !l.variationId && l.brand === chosen && l.replacement === "" && l.note === "");
       if(existing){
         existing.qty += q;
       } else {
@@ -1656,7 +1694,7 @@
     openCart(){ openCart(); },
     summary(){
       let count = 0, total = 0;
-      cart.forEach(l => { const p = PRODUCTS.find(x=>x.id===l.productId); if(p){ count += l.qty; total += l.qty * p.price; } });
+      cart.forEach(l => { const p=PRODUCTS.find(x=>x.id===l.productId),v=p?.variations?.find(x=>Number(x.id)===Number(l.variationId));if(p){count+=l.qty;total+=l.qty*(v?Number(v.price):Number(p.price));} });
       return { count, total, lines: cart.length };
     }
   });
@@ -2002,7 +2040,7 @@
 
   function checkoutCartTotal(){
     let total = 0;
-    cart.forEach(line=>{ const p = PRODUCTS.find(x=>x.id===line.productId); if(p) total += p.price * line.qty; });
+    cart.forEach(line=>{ const p=PRODUCTS.find(x=>x.id===line.productId),v=p?.variations?.find(x=>Number(x.id)===Number(line.variationId));if(p)total+=(v?Number(v.price):Number(p.price))*line.qty; });
     return Math.round(total * 100) / 100;
   }
 
@@ -2174,6 +2212,7 @@
 
     const items = cart.map(line => ({
       productId: line.productId,
+      variationId: line.variationId||null,
       qty: line.qty,
       brand: line.brand || "",
       replacement: line.replacement || "",

@@ -40,7 +40,7 @@ Object.assign(process.env, {
 for (const k of ["SMTP_HOST", "SMTP_USER", "SMTP_PASS", "OPENAI_API_KEY", "CONTACT_INBOX_EMAIL"]) delete process.env[k];
 
 // ---------------- fakes ----------------
-const store = { confirmations: new Map(), orders: new Map(), smsRows: [], notifications: new Map(), newsletterSubscribers: [], newsletterSuppressions: new Map(), newsletterConsentEvents: [], schemaEnsured: false, breakOrderReads: false, productAvailable: true, sellOutAtLock: false };
+const store = { confirmations: new Map(), orders: new Map(), smsRows: [], productVariations: [], notifications: new Map(), newsletterSubscribers: [], newsletterSuppressions: new Map(), newsletterConsentEvents: [], schemaEnsured: false, breakOrderReads: false, productAvailable: true, sellOutAtLock: false };
 const USER = { id: "u1", name: "Test Customer", email: "c@example.com", password_hash: bcrypt.hashSync("password123", 4), phone: "", email_verified: true, created_at: new Date() };
 const OTHER = { id: "u2", name: "Other Person", email: "o@example.com", password_hash: "x", phone: "", email_verified: true, created_at: new Date() };
 const SESSIONS = { usertoken: USER, othertoken: OTHER };
@@ -52,6 +52,7 @@ class FakePool {
   async query(sql, params = []) {
     const q = norm(sql);
     if (q.startsWith("SELECT NOW()")) return { rows: [{}] };
+    if (q.startsWith("CREATE TABLE IF NOT EXISTS product_variations")) return { rows: [] };
     if (q.includes("CREATE TABLE IF NOT EXISTS sms_notifications")) { store.schemaEnsured = true; return { rows: [] }; }
     if (/^(CREATE TABLE IF NOT EXISTS newsletter_|CREATE INDEX IF NOT EXISTS newsletter_|ALTER TABLE newsletter_|CREATE UNIQUE INDEX IF NOT EXISTS orders_newsletter)/.test(q)
       || q.startsWith("ALTER TABLE orders ADD COLUMN IF NOT EXISTS newsletter_")) return { rows: [] };
@@ -111,6 +112,19 @@ class FakePool {
     if (q.startsWith("SELECT * FROM products")) {
       return { rows: [{ id: 1, name: "Rice", category: "grocery", price: "10.00", old_price: null, icon: "", tag: "", image: "", description: "", brands: [], available:store.productAvailable }] };
     }
+    if (q.startsWith("SELECT * FROM product_variations")) return { rows: store.productVariations.map(v=>({...v})) };
+    if (q.startsWith("SELECT id,size_name,stock_quantity,available FROM product_variations WHERE id=$1")) {
+      const v=store.productVariations.find(x=>Number(x.id)===Number(params[0])&&Number(x.product_id)===Number(params[1]));return {rows:v?[{...v}]:[]};
+    }
+    if (q.startsWith("UPDATE product_variations SET stock_quantity=stock_quantity-$1")) {
+      const v=store.productVariations.find(x=>Number(x.id)===Number(params[1]));if(v)v.stock_quantity=Number(v.stock_quantity)-Number(params[0]);return {rows:[]};
+    }
+    if (q.startsWith("SELECT status,items FROM orders WHERE id=$1 FOR UPDATE")) {
+      const o=store.orders.get(params[0]);return {rows:o?[{status:o.status,items:o.items}]:[]};
+    }
+    if (q.startsWith("UPDATE product_variations SET stock_quantity=stock_quantity+$1")) {
+      const v=store.productVariations.find(x=>Number(x.id)===Number(params[1]));if(v)v.stock_quantity=Number(v.stock_quantity)+Number(params[0]);return {rows:[]};
+    }
     if (q.startsWith("SELECT COUNT(*)::int AS n FROM orders")) return { rows: [{ n: 2 }] };
 
     if (q.startsWith("INSERT INTO orders")) {
@@ -138,6 +152,7 @@ class FakePool {
       if (o.status === "awaiting_payment") o.status = params[0];
       o.points_deducted = !!(o.points_deducted || params[1]); return { rows: [] };
     }
+    if (q.startsWith("UPDATE orders SET status='cancelled' WHERE id=$1")) { const o=store.orders.get(params[0]);if(o)o.status="cancelled";return {rows:[]}; }
     if (q.startsWith("UPDATE orders SET status = $1 WHERE id = $2")) { store.orders.get(params[1]).status = params[0]; return { rows: [] }; }
 
     if (q.startsWith("SELECT * FROM notifications WHERE dedupe_key")) { const n = store.notifications.get(params[0]); return { rows: n ? [n] : [] }; }
@@ -667,6 +682,24 @@ async function step(name, fn) {
     assert.equal(restored.status,200); assert.equal((await http("GET", "/api/products")).json.products[0].available,true);
     const purchased = await placeOrder(); assert.equal(purchased.status,201); assert.equal(store.orders.size,before+1);
     assert.equal(store.orders.get(historical.id).id,historical.id,"historical orders stay intact");
+  });
+
+  await step("size order uses its saved price, checks stock, and cancellation restores stock once", async () => {
+    store.productVariations=[{id:101,product_id:1,size_name:"1.5kg",price:"6.99",stock_quantity:2,available:true}];
+    const catalogue=await http("GET","/api/products");
+    assert.equal(catalogue.status,200);assert.deepEqual(catalogue.json.products[0].variations.map(v=>[v.size,v.price,v.stock]),[["1.5kg",6.99,2]]);
+    const noSize=await placeOrder({items:[{productId:1,qty:1}]});assert.equal(noSize.status,400);assert.match(noSize.json.error,/Choose a size/);
+    const tooMany=await placeOrder({items:[{productId:1,variationId:101,qty:3}]});assert.equal(tooMany.status,409);
+    const placed=await placeOrder({items:[{productId:1,variationId:101,qty:2}],paymentMethod:"card"});
+    assert.equal(placed.status,201);assert.equal(placed.json.order.subtotal,13.98);
+    assert.deepEqual(placed.json.order.items.map(i=>[i.size,i.price,i.qty]),[["1.5kg",6.99,2]]);
+    assert.equal(store.productVariations[0].stock_quantity,0);
+    const soldOut=await placeOrder({items:[{productId:1,variationId:101,qty:1}]});assert.equal(soldOut.status,409);
+    const cancelled=await http("POST",`/api/orders/${placed.json.order.id}/cancel-card-checkout`,user);
+    assert.equal(cancelled.status,200);assert.equal(store.productVariations[0].stock_quantity,2);
+    await http("POST",`/api/orders/${placed.json.order.id}/cancel-card-checkout`,user);
+    assert.equal(store.productVariations[0].stock_quantity,2,"repeated cancellation must not restock twice");
+    store.productVariations=[];
   });
 
   await step(`customer session cookie is ${PRODUCTION ? "Secure + HttpOnly" : "HttpOnly"} (NODE_ENV=${process.env.NODE_ENV})`, async () => {

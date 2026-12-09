@@ -56,6 +56,7 @@ db.query("SELECT NOW()")
   .then(() => {
     console.log("PostgreSQL database connected");
     return Promise.all([
+      ensureProductVariationsSchema(),
       orderSms.ensureSchema(),      // creates sms_notifications if missing; never throws
       imageStore.ensureSchema(),    // creates image_assets / image_migrations (+ flyer columns) if missing
       newsletter.ensureSchema(),
@@ -206,7 +207,7 @@ app.post("/api/stripe-webhook", express.raw({ type: "application/json" }), async
       try {
         const order = await getOrderById(orderId);
         if (order && order.status === "awaiting_payment") {
-          await setOrderStatus(order.id, "cancelled");
+          await cancelOrderAndRestockVariations(order.id);
           if (order.newsletterCouponCode) await newsletter.releaseCoupon(order.id);
           console.log("Expired card checkout closed for order " + order.id.slice(0, 8));
         }
@@ -713,6 +714,18 @@ async function insertOrderIfProductsAvailable(order) {
         await client.query("ROLLBACK");
         return { unavailableProduct: product ? product.name : item.name };
       }
+      if (item.variationId) {
+        const variationResult = await client.query(
+          `SELECT id,size_name,stock_quantity,available FROM product_variations WHERE id=$1 AND product_id=$2 FOR UPDATE`,
+          [item.variationId, item.productId]
+        );
+        const variation = variationResult.rows[0];
+        if (!variation || variation.available === false || Number(variation.stock_quantity) < item.qty) {
+          await client.query("ROLLBACK");
+          return { unavailableProduct: `${item.size || variation?.size_name || "Selected size"} of ${product.name}` };
+        }
+        await client.query(`UPDATE product_variations SET stock_quantity=stock_quantity-$1 WHERE id=$2`, [item.qty, item.variationId]);
+      }
     }
     await insertOrder(order, client);
     if (order.newsletterCouponCode) {
@@ -864,6 +877,31 @@ async function setOrderStatus(id, status) {
   await db.query(`UPDATE orders SET status = $1 WHERE id = $2`, [status, id]);
 }
 
+async function cancelOrderAndRestockVariations(id) {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    let variationsRestocked = false;
+    const result = await client.query(`SELECT status,items FROM orders WHERE id=$1 FOR UPDATE`, [id]);
+    if (!result.rows.length) { await client.query("ROLLBACK"); return false; }
+    if (result.rows[0].status !== "cancelled") {
+      const items = Array.isArray(result.rows[0].items) ? result.rows[0].items : [];
+      await client.query(`UPDATE orders SET status='cancelled' WHERE id=$1`, [id]);
+      for (const item of items) {
+        if (!item.variationId) continue;
+        variationsRestocked = true;
+        await client.query(`UPDATE product_variations SET stock_quantity=stock_quantity+$1 WHERE id=$2`, [Math.max(1, Number(item.qty)||1), item.variationId]);
+      }
+    }
+    await client.query("COMMIT");
+    if (variationsRestocked) broadcastCatalogueUpdate({ type: "variation-stock-updated" });
+    return true;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(()=>{});
+    throw error;
+  } finally { client.release(); }
+}
+
 // ---------- catalogue storage (Postgres — matches the verified
 // migrate-products.js schema: categories.id/products.id are the primary
 // keys, brands is jsonb, price/old_price are numeric) ----------
@@ -883,24 +921,67 @@ function rowToProduct(row) {
     brands: Array.isArray(row.brands) ? row.brands : [],
     available: row.available !== false
   };
+  if (Array.isArray(row.variations)) out.variations = row.variations.map(rowToVariation);
   if (row.old_price !== null && row.old_price !== undefined) out.old = Number(row.old_price);
   return out;
 }
 
+function rowToVariation(row) {
+  return {
+    id: Number(row.id),
+    size: row.size_name,
+    price: Number(row.price),
+    stock: Number(row.stock_quantity),
+    available: row.available !== false
+  };
+}
+
+let productVariationSchemaPromise = null;
+function ensureProductVariationsSchema() {
+  if (!productVariationSchemaPromise) productVariationSchemaPromise = db.query(`CREATE TABLE IF NOT EXISTS product_variations (
+    id BIGSERIAL PRIMARY KEY,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    size_name TEXT NOT NULL CHECK (length(trim(size_name)) BETWEEN 1 AND 80),
+    price NUMERIC(10,2) NOT NULL CHECK (price >= 0),
+    stock_quantity INTEGER NOT NULL DEFAULT 0 CHECK (stock_quantity >= 0),
+    available BOOLEAN NOT NULL DEFAULT TRUE,
+    UNIQUE (product_id, size_name)
+  )`).catch(error => { productVariationSchemaPromise = null; throw error; });
+  return productVariationSchemaPromise;
+}
+
 async function getCatalogue() {
-  const [catResult, prodResult] = await Promise.all([
+  await ensureProductVariationsSchema();
+  const [catResult, prodResult, variationResult] = await Promise.all([
     db.query(`SELECT * FROM categories ORDER BY name`),
-    db.query(`SELECT * FROM products ORDER BY id`)
+    db.query(`SELECT * FROM products ORDER BY id`),
+    db.query(`SELECT * FROM product_variations ORDER BY product_id, id`)
   ]);
+  const variations = new Map();
+  for (const row of variationResult.rows) {
+    const key = Number(row.product_id);
+    if (!variations.has(key)) variations.set(key, []);
+    variations.get(key).push(rowToVariation(row));
+  }
   return {
     categories: catResult.rows.map(rowToCategory),
-    products: prodResult.rows.map(rowToProduct)
+    products: prodResult.rows.map(row => ({ ...rowToProduct(row), variations: variations.get(Number(row.id)) || [] }))
   };
 }
 
 async function getProducts() {
-  const result = await db.query(`SELECT * FROM products`);
-  return result.rows.map(rowToProduct);
+  await ensureProductVariationsSchema();
+  const [result, variationResult] = await Promise.all([
+    db.query(`SELECT * FROM products`),
+    db.query(`SELECT * FROM product_variations ORDER BY product_id, id`)
+  ]);
+  const variations = new Map();
+  for (const row of variationResult.rows) {
+    const key = Number(row.product_id);
+    if (!variations.has(key)) variations.set(key, []);
+    variations.get(key).push(rowToVariation(row));
+  }
+  return result.rows.map(row => ({ ...rowToProduct(row), variations: variations.get(Number(row.id)) || [] }));
 }
 
 // The admin catalogue editor saves the whole categories+products payload
@@ -910,6 +991,7 @@ async function getProducts() {
 // Wrapped in a transaction so a save can never leave the catalogue half
 // written if it fails partway through.
 async function replaceCatalogue(data) {
+  await ensureProductVariationsSchema();
   const client = await db.connect();
   try {
     await client.query("BEGIN");
@@ -950,7 +1032,16 @@ async function replaceCatalogue(data) {
           JSON.stringify(p.brands || []), p.available !== false, Object.prototype.hasOwnProperty.call(p, "available")
         ]
       );
+      await client.query(`DELETE FROM product_variations WHERE product_id = $1`, [p.id]);
+      for (const variation of p.variations || []) {
+        await client.query(
+          `INSERT INTO product_variations (id, product_id, size_name, price, stock_quantity, available)
+           VALUES (COALESCE($1::bigint, nextval(pg_get_serial_sequence('product_variations','id'))),$2,$3,$4,$5,$6)`,
+          [variation.id || null, p.id, variation.size.trim(), variation.price, variation.stock, variation.available !== false]
+        );
+      }
     }
+    await client.query(`SELECT setval(pg_get_serial_sequence('product_variations','id'), COALESCE(MAX(id),1), MAX(id) IS NOT NULL) FROM product_variations`);
 
     await client.query("COMMIT");
   } catch (error) {
@@ -980,11 +1071,30 @@ function validateCatalogue(data) {
     if (!c.id || !c.name) return "Every category needs an id and a name";
     if (badImage(c.image)) return `Invalid image on category "${c.name}"`;
   }
+  const variationIds = new Set();
   for (const p of data.products) {
     if (!p.id || !p.name || !p.cat) return "Every product needs an id, name, and category";
     if (badImage(p.image)) return `Invalid image on "${p.name}"`;
     if (typeof p.price !== "number" || p.price < 0) return `Invalid price on "${p.name}"`;
     if (p.available !== undefined && typeof p.available !== "boolean") return `Invalid availability on "${p.name}"`;
+    if (p.variations !== undefined) {
+      if (!Array.isArray(p.variations)) return `Invalid sizes on "${p.name}"`;
+      const names = new Set();
+      for (const v of p.variations) {
+        const size = typeof v.size === "string" ? v.size.trim() : "";
+        const price = Number(v.price), stock = Number(v.stock);
+        if (!size || size.length > 80 || names.has(size.toLowerCase())) return `Each size on "${p.name}" needs a unique name`;
+        if (!Number.isFinite(price) || price < 0 || Math.round(price * 100) !== price * 100) return `Invalid price for size "${size}" on "${p.name}"`;
+        if (!Number.isSafeInteger(stock) || stock < 0 || stock > 2147483647) return `Invalid stock for size "${size}" on "${p.name}"`;
+        if (v.available !== undefined && typeof v.available !== "boolean") return `Invalid availability for size "${size}" on "${p.name}"`;
+        if (v.id !== undefined && v.id !== null && v.id !== "") {
+          const id = Number(v.id);
+          if (!Number.isSafeInteger(id) || id < 1 || variationIds.has(id)) return `Invalid size record on "${p.name}"`;
+          variationIds.add(id);
+        }
+        names.add(size.toLowerCase());
+      }
+    }
   }
   return null;
 }
@@ -1793,6 +1903,17 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     if (!p) return res.status(400).json({ error: `Product ${item.productId} no longer exists` });
     if (p.available === false) return res.status(409).json({ error: `${p.name} is sold out. Remove it from your basket to continue.` });
     const qty = Math.min(99, Math.max(1, parseInt(item.qty, 10) || 1));
+    const variations = Array.isArray(p.variations) ? p.variations : [];
+    let variation = null;
+    if (variations.length) {
+      const variationId = Number(item.variationId);
+      if (!Number.isSafeInteger(variationId) || variationId < 1) return res.status(400).json({ error: `Choose a size for "${p.name}"` });
+      variation = variations.find(v => Number(v.id) === variationId);
+      if (!variation) return res.status(400).json({ error: `That size is no longer available for "${p.name}"` });
+      if (variation.available === false || variation.stock < qty) return res.status(409).json({ error: `${variation.size} of ${p.name} is out of stock or has insufficient stock` });
+    } else if (item.variationId !== undefined && item.variationId !== null && item.variationId !== "") {
+      return res.status(400).json({ error: `This product no longer has that size option` });
+    }
 
     // Per-item replacement preference and special instruction, captured in
     // the product-options step before the item ever reaches the basket.
@@ -1806,8 +1927,9 @@ app.post("/api/orders", requireAuth, async (req, res) => {
       if(!availableBrands.includes(brand)) return res.status(400).json({ error: `Invalid brand selected for "${p.name}"` });
     }
 
-    lineItems.push({ productId: p.id, name: p.name, price: p.price, qty, brand, replacement, note });
-    subtotal += p.price * qty;
+    const price = variation ? variation.price : p.price;
+    lineItems.push({ productId: p.id, variationId: variation?.id || null, size: variation?.size || "", name: p.name, price, qty, brand, replacement, note });
+    subtotal += price * qty;
   }
   subtotal = Math.round(subtotal * 100) / 100;
 
@@ -1964,6 +2086,7 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     }
     return res.status(409).json({ error: `${unavailableProduct} is sold out. Remove it from your basket and place your order again.` });
   }
+  if (order.items.some(item => item.variationId)) broadcastCatalogueUpdate({ type: "variation-stock-updated" });
 
   // Best-effort: save the phone number on the account so future checkouts
   // can prefill it. Never blocks the order response.
@@ -1998,7 +2121,7 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     : lineItems.map(li => ({
         price_data: {
           currency: "gbp",
-          product_data: { name: li.brand ? `${li.name} — ${li.brand}` : li.name },
+          product_data: { name: [li.name, li.size, li.brand].filter(Boolean).join(" — ") },
           unit_amount: Math.round(li.price * 100)
         },
         quantity: li.qty
@@ -2038,8 +2161,8 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     res.status(201).json({ order, checkoutUrl: session.url });
   } catch (error) {
     console.error("[orders] Stripe checkout session creation failed:", error.message);
+    await cancelOrderAndRestockVariations(order.id).catch(e => console.error("[orders] Failed to release reserved size stock:", e.message));
     if (order.newsletterCouponCode) {
-      await setOrderStatus(order.id, "cancelled").catch(() => {});
       await newsletter.releaseCoupon(order.id).catch(e => console.error("[newsletter] offer release failed:", e.code || "database_error"));
     }
     res.status(500).json({ error: "Could not start card checkout" });
@@ -2053,7 +2176,7 @@ app.post("/api/orders/:id/cancel-card-checkout", requireAuth, async (req,res) =>
     const order=await getOrderById(req.params.id);
     if(!order||order.userId!==req.user.id)return res.status(404).json({error:"Order not found"});
     if(order.status==="awaiting_payment"){
-      await setOrderStatus(order.id,"cancelled");
+      await cancelOrderAndRestockVariations(order.id);
       if(order.newsletterCouponCode)await newsletter.releaseCoupon(order.id);
       order.status="cancelled";
     }
@@ -2220,7 +2343,8 @@ app.put("/api/orders/:id/status", requireAdmin, async (req, res) => {
     }
 
     order.status = status;
-    await setOrderStatus(order.id, status);
+    if(status === "cancelled" && previousStatus !== "cancelled") await cancelOrderAndRestockVariations(order.id);
+    else await setOrderStatus(order.id, status);
     if (status === "cancelled" && previousStatus !== "cancelled" && order.newsletterCouponCode) {
       await newsletter.releaseCoupon(order.id).catch(error => console.error("[newsletter] offer release failed:", error.code || "database_error"));
     }

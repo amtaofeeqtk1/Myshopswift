@@ -142,7 +142,7 @@
     const address = o.address || {};
     const payment = o.paymentMethod === "card" ? "Card" : o.paymentMethod === "points" ? "Reward points" : "Pay on delivery";
     const paymentStatus = o.status === "awaiting_payment" ? "Awaiting payment" : o.paymentMethod === "cod" ? "Pay on delivery" : o.status === "cancelled" ? "Status unavailable" : "Paid/confirmed";
-    const items = (o.items || []).map(i => `<div class="order-detail-item">${i.image ? `<img src="${escapeHtml(i.image)}" alt="${escapeHtml(i.name)}" loading="lazy">` : ""}<div><strong>${escapeHtml(i.name)}</strong><small>Qty ${Number(i.qty)||0} · ${fmt(i.price)} each${i.brand ? " · "+escapeHtml(i.brand) : ""}</small>${i.note ? `<small>Item note: ${escapeHtml(i.note)}</small>` : ""}</div><b>${fmt(Number(i.price||0)*Number(i.qty||0))}</b></div>`).join("");
+    const items = (o.items || []).map(i => `<div class="order-detail-item">${i.image ? `<img src="${escapeHtml(i.image)}" alt="${escapeHtml(i.name)}" loading="lazy">` : ""}<div><strong>${escapeHtml(i.name)}</strong><small>Qty ${Number(i.qty)||0} · ${fmt(i.price)} each${i.size ? " · "+escapeHtml(i.size) : ""}${i.brand ? " · "+escapeHtml(i.brand) : ""}</small>${i.note ? `<small>Item note: ${escapeHtml(i.note)}</small>` : ""}</div><b>${fmt(Number(i.price||0)*Number(i.qty||0))}</b></div>`).join("");
     card.innerHTML = `
       <div class="order-status-row"><span>Order reference</span><span class="mono">${o.id.slice(0,8)}</span></div>
       <div class="order-status-row"><span>Placed</span><span>${new Date(o.createdAt).toLocaleString("en-GB")}</span></div>
