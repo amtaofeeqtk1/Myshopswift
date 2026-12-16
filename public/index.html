@@ -295,8 +295,10 @@
     background:var(--rust);color:#fff;font-size:10px;
     padding:3px 8px;font-family:'IBM Plex Mono',monospace;letter-spacing:.04em;
   }
+  .discount-badge{position:absolute;z-index:2;top:8px;right:8px;background:var(--ochre);color:#fff;font:700 10px 'IBM Plex Mono',monospace;letter-spacing:.04em;padding:6px 9px;border:1px solid rgba(255,255,255,.9);border-radius:7px;box-shadow:0 2px 7px rgba(15,42,107,.16);white-space:nowrap;}
   .prod-media.is-sold-out:after{content:"";position:absolute;inset:0;background:rgba(15,24,46,.18);pointer-events:none;}
   .sold-out-badge{position:absolute;z-index:2;top:8px;right:8px;background:#263247;color:#fff;font:700 10px 'IBM Plex Mono',monospace;letter-spacing:.07em;padding:6px 9px;border:1px solid rgba(255,255,255,.8);}
+  .sold-out-badge.has-discount{top:37px;}
   .add-btn.sold-out{width:auto;min-width:76px;padding:0 8px;background:#6b7280;font-size:10px;font-weight:700;letter-spacing:.04em;cursor:not-allowed;}
   .add-btn:disabled{opacity:1;}
   .po-sold-out{padding:10px 12px;background:#fff0eb;border-left:3px solid var(--rust);color:#9d2f12;font-weight:600;font-size:13px;}
@@ -314,9 +316,16 @@
   .prod-foot{
     display:flex;align-items:center;justify-content:space-between;margin-top:auto;padding-top:6px;
   }
-  .price-block{display:flex;flex-direction:column;}
+  .price-block{display:flex;flex-direction:column;align-items:flex-start;gap:2px;}
+  .price-block.is-discounted{flex-direction:row;align-items:baseline;flex-wrap:wrap;gap:2px 6px;}
   .price{font-family:'IBM Plex Mono',monospace;font-weight:600;font-size:15px;color:var(--indigo);}
-  .price-old{font-size:11px;color:#999;text-decoration:line-through;font-family:'IBM Plex Mono',monospace;}
+  .price-old{font-size:11px;color:#7b8492;text-decoration:line-through;font-family:'IBM Plex Mono',monospace;}
+  .price-current-discount{color:var(--green);}
+  .price-discount{display:inline-flex;align-items:center;margin-left:6px;padding:3px 6px;border-radius:6px;background:var(--ochre);color:#fff;font:700 9px 'IBM Plex Mono',monospace;letter-spacing:.03em;vertical-align:middle;white-space:nowrap;}
+  .po-thumb{position:relative;}
+  .po-thumb .discount-badge{top:4px;right:4px;padding:4px 5px;font-size:8px;}
+  .po-unit-price .price-old{margin-right:5px;}
+  .po-unit-price .price-discount{margin-left:5px;}
   .add-btn{
     background:var(--indigo);color:var(--paper);border:none;
     width:34px;height:34px;font-size:18px;line-height:1;
@@ -514,6 +523,9 @@
   .points-pay-controls input[type="number"]{width:100px;padding:8px 10px;border:1.5px solid var(--indigo);background:#fff;font-size:14px;}
   .points-pay-applied{font-size:12.5px;color:var(--rust);font-family:'IBM Plex Mono',monospace;min-height:1em;}
   .checkout-summary{border-top:1px solid var(--line);padding-top:12px;font-size:13.5px;display:flex;justify-content:space-between;font-family:'IBM Plex Mono',monospace;}
+  .checkout-items-summary{display:flex;flex-direction:column;gap:8px;max-height:220px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:10px;background:#fff;}
+  .checkout-item-row{display:flex;justify-content:space-between;gap:12px;border-bottom:1px solid var(--line);padding-bottom:7px;font-size:12.5px;color:var(--ink);}
+  .checkout-item-row:last-child{border-bottom:0;padding-bottom:0;}
   .my-orders{display:flex;flex-direction:column;gap:8px;max-height:180px;overflow-y:auto;margin-bottom:4px;}
   .order-row{border:1px solid var(--line);padding:8px 10px;font-size:12.5px;display:flex;justify-content:space-between;background:#fff;}
   .order-row .status{font-family:'IBM Plex Mono',monospace;text-transform:uppercase;font-size:10.5px;color:var(--rust);}
@@ -1000,6 +1012,11 @@
       <div class="po-sold-out" id="poSoldOutNotice" role="status" hidden>This product is sold out and cannot be added to your basket.</div>
       <div class="field" id="poVariationField" hidden><label>Size</label><div id="poVariationButtons" class="po-variation-buttons" role="group" aria-label="Choose product size"></div><div id="poVariationStock" class="hint" role="status" aria-live="polite"></div></div>
 
+      <div class="field" id="poVariationField" style="display:none;">
+        <label for="poVariation">Choose an option</label>
+        <select id="poVariation" class="po-brand-select" aria-label="Choose product variation"></select>
+      </div>
+
       <div class="field">
         <label>Quantity</label>
         <div class="po-qty-row">
@@ -1062,6 +1079,14 @@
       </div>
       <div class="field"><label for="phoneCountryCode">Phone Country Code</label><select id="phoneCountryCode" aria-label="Phone Country Code"><option value="+44" selected>44 (UK)</option></select></div>
       <div class="field"><label for="addrPhone">Phone Number</label><input type="tel" id="addrPhone" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="07123 456789" aria-describedby="checkoutError"></div>
+      <div class="field"><label>Customer details</label><div class="hint" id="checkoutCustomerDetails">Your account name and email will be used for this order.</div></div>
+      <div class="field" style="margin-top:8px"><label>Delivery instructions (optional)</label>
+        <label for="deliveryAccessCode">Access code</label><input id="deliveryAccessCode" maxlength="100" placeholder="Enter your gate or building access code.">
+        <label for="deliveryNote">Delivery note</label><input id="deliveryNote" maxlength="300" placeholder="E.g. Call me when you arrive.">
+        <label for="deliveryPreference">Delivery preference</label><input id="deliveryPreference" maxlength="300" placeholder="E.g. Leave with reception if unavailable.">
+        <label for="deliveryAdditionalInstructions">Additional instructions</label><textarea id="deliveryAdditionalInstructions" rows="2" maxlength="500" placeholder="Any other information for your delivery."></textarea>
+      </div>
+      <div class="field"><label>Order summary</label><div id="checkoutItemsSummary" class="checkout-items-summary"></div></div>
       <div class="field"><label for="newsletterCouponCode">5% first-order offer</label><div class="field-row"><input type="text" id="newsletterCouponCode" maxlength="40" placeholder="Enter your offer code"><button type="button" class="btn btn-outline" id="applyNewsletterCoupon">Apply</button></div><div class="hint" id="newsletterCouponMessage" role="status" aria-live="polite"></div></div>
       <div class="field" id="pointsPayField" style="display:none;">
         <label>Pay with points</label>
@@ -1271,29 +1296,36 @@
   });
 
   // ---------- Product card builder ----------
+  function activeVariations(p){return (Array.isArray(p.variations)?p.variations:[]).filter(v=>v.enabled!==false&&v.available!==false&&Number(v.stock)>0);}
+  function discountPercent(wasPrice,currentPrice){if(wasPrice===null||wasPrice===undefined||String(wasPrice).trim()===""||currentPrice===null||currentPrice===undefined||String(currentPrice).trim()==="")return null;const original=Number(wasPrice),current=Number(currentPrice);if(!Number.isFinite(original)||!Number.isFinite(current)||original<=0||current<=0||original<=current)return null;const percent=Math.round(((original-current)/original)*100);return percent>0?percent:null;}
+  function productDiscount(p){return Array.isArray(p.variations)&&p.variations.length?null:discountPercent(p.old,p.price);}
+  function productPriceMarkup(p){const percent=productDiscount(p);return percent?`<span class="price-old">${fmt(p.old)}</span><span class="price price-current-discount">${fmt(p.price)}</span>`:`<span class="price">${productPriceLabel(p)}</span>`;}
+  function productPriceLabel(p){const vs=activeVariations(p),prices=vs.map(v=>Number(v.price)).filter(Number.isFinite).sort((a,b)=>a-b);if(!prices.length)return fmt(p.price);if(prices[0]===prices[prices.length-1])return fmt(prices[0]);return `${fmt(prices[0])}–${fmt(prices[prices.length-1])}`;}
+  function productSoldOut(p){return p.available===false||(Array.isArray(p.variations)&&p.variations.length>0&&!activeVariations(p).length);}
+  function lineVariation(line,p){return (Array.isArray(p.variations)?p.variations:[]).find(v=>String(v.id)===String(line.variationId))||null;}
+  function lineUnitPrice(line,p){return Number(lineVariation(line,p)?.price??p.price)||0;}
+  function poVariationAvailable(v){return !!v&&v.source==="table"&&v.enabled!==false&&v.available!==false&&Number(v.stock)>0;}
   function productCard(p){
     const card = document.createElement("div");
     card.className = "prod-card";
-    const pricedVariations=(p.variations||[]).filter(v=>v.available!==false&&Number(v.stock)>0);
-    const soldOut = p.available === false || (Array.isArray(p.variations)&&p.variations.length>0&&!pricedVariations.length);
-    const prices=pricedVariations.map(v=>Number(v.price)).sort((a,b)=>a-b);
-    const priceLabel=prices.length>1&&prices[0]!==prices[prices.length-1]?`${fmt(prices[0])} – ${fmt(prices[prices.length-1])}`:fmt(prices[0]??p.price);
+    const soldOut = productSoldOut(p);
+    const discount = productDiscount(p);
     const media = p.image
       ? `<img src="${escapeHtml(cdnImg(p.image, 640))}" alt="${escapeHtml(p.name)}" style="width:100%;height:100%;object-fit:cover;">`
       : `<span style="font-size:44px;">${p.icon}</span>`;
     card.innerHTML = `
       <div class="prod-media${soldOut ? " is-sold-out" : ""}">
         ${p.tag ? `<span class="tag">${escapeHtml(p.tag)}</span>` : ""}
-        ${soldOut ? `<span class="sold-out-badge">SOLD OUT</span>` : ""}
+        ${discount ? `<span class="discount-badge">${discount}% OFF</span>` : ""}
+        ${soldOut ? `<span class="sold-out-badge${discount ? " has-discount" : ""}">SOLD OUT</span>` : ""}
         ${media}
       </div>
       <div class="prod-body">
         <span class="cat-label">${escapeHtml(p.cat)}</span>
         <h4>${escapeHtml(p.name)}</h4>
         <div class="prod-foot">
-          <div class="price-block">
-            ${p.old && !p.variations?.length ? `<span class="price-old">${fmt(p.old)}</span>` : ""}
-            <span class="price">${priceLabel}</span>
+          <div class="price-block${discount ? " is-discounted" : ""}">
+            ${productPriceMarkup(p)}
           </div>
           <button class="add-btn${soldOut ? " sold-out" : ""}" aria-label="${soldOut ? "Sold out" : `Add ${escapeHtml(p.name)} to basket`}" data-id="${p.id}" ${soldOut ? "disabled" : ""}>${soldOut ? "SOLD OUT" : "+"}</button>
         </div>
@@ -1361,7 +1393,7 @@
   }
   async function refreshLiveCatalogue(){
     try{const response=await fetch("/api/products",{cache:"no-store"});if(!response.ok)return;const data=await response.json();if(!Array.isArray(data.products))return;PRODUCTS=data.products;CATEGORIES=data.categories||CATEGORIES;renderFeaturedProducts();renderGadgetsProducts();renderAll(activeCatalogFilter,activeCatalogSearch);renderCart();
-      if(poProduct){poProduct=PRODUCTS.find(p=>String(p.id)===String(poProduct.id))||poProduct;updatePoQtyUI();}
+      if(poProduct){poProduct=PRODUCTS.find(p=>String(p.id)===String(poProduct.id))||poProduct;const select=document.getElementById("poVariation"),variations=poProduct.variations||[],preferred=poVariationId;select.innerHTML=variations.map(v=>{const label=v.label||v.size||"Option",available=v.enabled!==false&&v.available!==false&&Number(v.stock)>0;return `<option value="${escapeHtml(v.id)}" ${available?"":"disabled"}>${escapeHtml(label)} · ${fmt(v.price)}${available?` · ${Number(v.stock)} available`:" · Unavailable"}</option>`;}).join("");poVariationId=variations.some(v=>String(v.id)===String(preferred))?String(preferred):String(activeVariations(poProduct)[0]?.id||"")||null;select.value=poVariationId||"";updatePoQtyUI();}
       const unavailable=unavailableCartProducts();if(unavailable.length&&checkoutOverlay.classList.contains("active"))document.getElementById("checkoutError").textContent=`${unavailable.join(", ")} ${unavailable.length===1?"is":"are"} sold out. Close checkout and remove ${unavailable.length===1?"this item":"these items"} from your basket.`;
     }catch(_){/* Existing catalogue remains usable; the order endpoint rechecks availability. */}
   }
@@ -1370,7 +1402,7 @@
   const fastPicksBoard=document.getElementById("fastPicksBoard");let fastPicksTimer=null;
   function renderFastPicks(picks){
     if(!picks.length){fastPicksBoard.hidden=true;fastPicksBoard.innerHTML="";return;}
-    fastPicksBoard.innerHTML=picks.map(p=>`<button type="button" class="stall-row${p.available?"":" is-soldout"}" data-pick="${Number(p.productId)}"><span class="stall-name">${escapeHtml(p.name)}${p.available?"":'<span class="stall-soldout">Sold out</span>'}</span><span class="price mono">£${Number(p.price).toFixed(2)}</span></button>`).join("");
+    fastPicksBoard.innerHTML=picks.map(p=>{const product=PRODUCTS.find(x=>Number(x.id)===Number(p.productId));const soldOut=!p.available||product&&productSoldOut(product),discount=product&&productDiscount(product);const pricing=discount?`<span class="price-old">${fmt(product.old)}</span> <span class="price price-current-discount">${fmt(product.price)}</span> <span class="price-discount">${discount}% OFF</span>`:product?productPriceLabel(product):`£${Number(p.price).toFixed(2)}`;return `<button type="button" class="stall-row${soldOut?" is-soldout":""}" data-pick="${Number(p.productId)}"><span class="stall-name">${escapeHtml(p.name)}${soldOut?'<span class="stall-soldout">Sold out</span>':""}</span><span class="price mono">${pricing}</span></button>`;}).join("");
     fastPicksBoard.hidden=false;
   }
   async function loadFastPicks(){
@@ -1423,15 +1455,25 @@
   let toastTimer;
 
   function unavailableCartProducts(){
-    return [...new Set(cart.map(line=>{const p=PRODUCTS.find(x=>String(x.id)===String(line.productId));const v=p?.variations?.find(x=>Number(x.id)===Number(line.variationId));return p&&(p.available===false||(line.variationId&&(!v||v.available===false||Number(v.stock)<line.qty)))?p.name+(line.size?` (${line.size})`:""):null;}).filter(Boolean))];
+    const unavailable=new Set();
+    for(const line of cart){
+      const product=PRODUCTS.find(p=>String(p.id)===String(line.productId));
+      if(!product||product.available===false){unavailable.add(product?.name||"Product");continue;}
+      if(!product.variations?.length)continue;
+      const variation=lineVariation(line,product);
+      const total=cart.filter(other=>String(other.productId)===String(line.productId)&&String(other.variationId)===String(line.variationId)).reduce((n,other)=>n+Number(other.qty||0),0);
+      if(!variation||variation.source!=="table"||variation.enabled===false||variation.available===false||Number(variation.stock)<total)unavailable.add(`${product.name} (${variation?.label||variation?.size||line.variationLabel||"option"})`);
+    }
+    return [...unavailable];
   }
 
   function changeQty(lineId, delta){
     const line = cart.find(l=>l.lineId===lineId);
     if(!line) return;
-    const p=PRODUCTS.find(x=>String(x.id)===String(line.productId));
-    const variation=p?.variations?.find(v=>Number(v.id)===Number(line.variationId));
-    if(delta>0&&line.variationId&&variation&&line.qty>=Number(variation.stock)){showToast("Only the available size stock can be added");return;}
+    if(delta>0){
+      const product=PRODUCTS.find(p=>String(p.id)===String(line.productId)),variation=product&&lineVariation(line,product);
+      if(variation){const otherQty=cart.filter(other=>other!==line&&String(other.productId)===String(line.productId)&&String(other.variationId)===String(line.variationId)).reduce((n,other)=>n+Number(other.qty||0),0);if(otherQty+line.qty+delta>Number(variation.stock)){showToast(`Only ${Math.max(0,Number(variation.stock)-otherQty-line.qty)} more ${variation.label||variation.size} available`);return;}}
+    }
     line.qty += delta;
     if(line.qty <= 0) cart = cart.filter(l=>l.lineId!==lineId);
     renderCart();
@@ -1458,13 +1500,13 @@
       cart.forEach(line=>{
         const p = PRODUCTS.find(x=>x.id===line.productId);
         if(!p) return;
-        const variation=(p.variations||[]).find(v=>Number(v.id)===Number(line.variationId));
-        const linePrice=variation?Number(variation.price):Number(p.price);
-        const soldOut=p.available===false||(line.variationId&&(!variation||variation.available===false||Number(variation.stock)<line.qty));
+        const variation=lineVariation(line,p);
+        const soldOut=p.available===false||(p.variations?.length&&(!variation||variation.enabled===false||variation.available===false||Number(variation.stock)<Number(line.qty)));
         totalQty += line.qty;
-        totalPrice += line.qty * linePrice;
+        const unitPrice=lineUnitPrice(line,p);
+        totalPrice += line.qty * unitPrice;
         const metaBits = [];
-        if(line.size) metaBits.push(`<div><strong>Size:</strong> ${escapeHtml(line.size)}</div>`);
+        if(variation)metaBits.push(`<div><strong>${escapeHtml(variation.label||variation.size||"Option")}:</strong> ${fmt(unitPrice)} each${variation.sku?` · SKU ${escapeHtml(variation.sku)}`:""}</div>`);
         if(line.brand) metaBits.push(`<div><strong>Brand:</strong> ${escapeHtml(line.brand)}</div>`);
         if(line.replacement) metaBits.push(`<div><strong>If unavailable:</strong> ${escapeHtml(REPLACEMENT_LABELS[line.replacement] || line.replacement)}</div>`);
         if(line.note) metaBits.push(`<div><strong>Note:</strong> ${escapeHtml(line.note)}</div>`);
@@ -1475,7 +1517,7 @@
           <div class="ci-body">
             <h5>${escapeHtml(p.name)}</h5>
             ${soldOut?`<div class="cart-unavailable" role="status">Sold out — remove this item before checkout.</div>`:""}
-            <span class="ci-unit-price">${fmt(linePrice)}</span>
+            <span class="ci-unit-price">${fmt(unitPrice)} each</span>
             ${metaBits.length ? `<div class="ci-meta">${metaBits.join("")}<button type="button" class="ci-edit-options">Edit options</button></div>` : `<button type="button" class="ci-edit-options" style="margin-top:6px;">Add replacement/note</button>`}
             <div class="ci-controls">
               <button class="ci-remove" aria-label="Remove item"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m2 0-.8 12.2a2 2 0 0 1-2 1.8H9.8a2 2 0 0 1-2-1.8L7 7"/></svg></button>
@@ -1505,6 +1547,11 @@
   let poVariation = null;
   let poQty = 1;
   let poEditingLineId = null; // set when editing an existing cart line instead of adding a new one
+  let poVariationId = null;
+
+  function selectedPoVariation(){return poProduct&&poVariationId?lineVariation({variationId:poVariationId},poProduct):null;}
+  function poUnitPrice(){const variation=selectedPoVariation();return variation?Number(variation.price):Number(poProduct?.price)||0;}
+  function poVariationStock(){const variation=selectedPoVariation();if(!variation)return 0;const other=cart.filter(line=>line.lineId!==poEditingLineId&&String(line.productId)===String(poProduct.id)&&String(line.variationId)===String(variation.id)).reduce((n,line)=>n+Number(line.qty||0),0);return Math.max(0,Number(variation.stock)-other);}
 
   function openProductOptions(productId, editingLineId){
     poProduct = PRODUCTS.find(p=>p.id===productId);
@@ -1515,12 +1562,18 @@
     poVariation=variations.find(v=>existingLine&&Number(v.id)===Number(existingLine.variationId))||variations.find(v=>v.available!==false&&Number(v.stock)>0)||variations[0]||null;
 
     poQty = existingLine ? existingLine.qty : 1;
+    const variationField=document.getElementById("poVariationField"),variationSelect=document.getElementById("poVariation");
+    variationField.style.display=variations.length?"":"none";
+    variationSelect.innerHTML=variations.map(v=>{const label=v.label||v.size||"Option",hasStock=v.enabled!==false&&v.available!==false&&Number(v.stock)>0,canOrder=v.source==="table"&&hasStock;return `<option value="${escapeHtml(v.id)}" ${hasStock?"":"disabled"}>${escapeHtml(label)} · ${fmt(v.price)}${v.source==="jsonb"?" · Inventory setup required":canOrder?` · ${Number(v.stock)} available`:" · Unavailable"}</option>`;}).join("");
+    const preferred=existingLine?.variationId||activeVariations(poProduct)[0]?.id||null;
+    poVariationId=preferred&&variations.some(v=>String(v.id)===String(preferred))?String(preferred):null;
+    if(poVariationId&&variations.find(v=>String(v.id)===poVariationId)?.enabled===false)poVariationId=null;
+    variationSelect.value=poVariationId||"";
     document.getElementById("poThumb").innerHTML = poProduct.image
       ? `<img src="${escapeHtml(cdnImg(poProduct.image, 800))}" alt="${escapeHtml(poProduct.name)}">`
       : `<span>${poProduct.icon||""}</span>`;
     document.getElementById("poName").textContent = poProduct.name;
-    renderPoVariations();
-    document.getElementById("poUnitPrice").textContent = fmt(poCurrentPrice()) + " each";
+    updatePoPriceDisplay();
     const descField = document.getElementById("poDescriptionField");
     if(poProduct.description){
       document.getElementById("poDescription").textContent = poProduct.description;
@@ -1530,7 +1583,6 @@
     }
     const brandField = document.getElementById("poBrandField");
     const brandSelect = document.getElementById("poBrand");
-    const brands = Array.isArray(poProduct.brands) ? poProduct.brands.map(b => String(b).trim()).filter(Boolean) : [];
     if(brands.length){
       brandField.style.display = "";
       brandSelect.innerHTML = `<option value="">Please select a brand...</option>` + brands.map(b => `<option value="${escapeHtml(b)}">${escapeHtml(b)}</option>`).join("");
@@ -1551,22 +1603,13 @@
     productOptionsOverlay.classList.remove("active");
     poProduct = null;
     poEditingLineId = null;
-    poVariation = null;
-  }
-  function poCurrentPrice(){return poVariation?Number(poVariation.price):Number(poProduct?.price||0);}
-  function poVariationAvailable(v){return !!v&&v.available!==false&&Number(v.stock)>0;}
-  function renderPoVariations(){
-    const variations=Array.isArray(poProduct?.variations)?poProduct.variations:[];
-    const field=document.getElementById("poVariationField"),buttons=document.getElementById("poVariationButtons"),stock=document.getElementById("poVariationStock");
-    field.hidden=!variations.length;buttons.innerHTML="";
-    if(!variations.length){stock.textContent="";return;}
-    variations.forEach(v=>{const available=poVariationAvailable(v),button=document.createElement("button"),selected=poVariation&&Number(poVariation.id)===Number(v.id);button.type="button";button.className="po-variation"+(selected?" selected":"")+(!available?" unavailable":"");button.textContent=v.size+(available?"":" · Out of stock");button.disabled=!available;button.setAttribute("aria-pressed",selected?"true":"false");button.addEventListener("click",()=>{poVariation=v;poQty=1;renderPoVariations();document.getElementById("poUnitPrice").textContent=fmt(poCurrentPrice())+" each";updatePoQtyUI();});buttons.appendChild(button);});
-    stock.textContent=poVariation?(poVariationAvailable(poVariation)?`${poVariation.size} selected · In stock`:`${poVariation.size} · Out of stock`):"Choose an available size";
+    poVariationId = null;
   }
   function updatePoQtyUI(){
+    if(!poProduct)return;
     document.getElementById("poQtyValue").textContent = poQty;
-    const lineTotal = poCurrentPrice() * poQty;
-    document.getElementById("poLineTotal").textContent = `${poQty} × ${fmt(poCurrentPrice())} = ${fmt(lineTotal)}`;
+    const unit=poUnitPrice(),lineTotal = unit * poQty;
+    document.getElementById("poLineTotal").textContent = `${poQty} × ${fmt(unit)} = ${fmt(lineTotal)}`;
     document.getElementById("poConfirmBtn").textContent = poEditingLineId
       ? `Update item: ${fmt(lineTotal)}`
       : `Add ${poQty} to basket: ${fmt(lineTotal)}`;
@@ -1575,18 +1618,34 @@
   function updatePoAvailabilityUI(){
     if(!poProduct)return;
     const hasVariations=Array.isArray(poProduct.variations)&&poProduct.variations.length>0;
-    const soldOut=poProduct.available===false||(hasVariations&&!poVariationAvailable(poVariation));
-    const notice=document.getElementById("poSoldOutNotice");notice.hidden=!soldOut;notice.textContent=hasVariations?(poVariation?`${poVariation.size} is out of stock.`:"Choose an available size to add this product."):"This product is sold out and cannot be added to your basket.";
+    const variation=selectedPoVariation();
+    const soldOut=productSoldOut(poProduct)||hasVariations&&(!variation||!poVariationAvailable(variation)||poVariationStock()<poQty);
+    document.getElementById("poSoldOutNotice").hidden=!soldOut;
     const confirm=document.getElementById("poConfirmBtn");
     confirm.disabled=soldOut;
-    if(soldOut)confirm.textContent="SOLD OUT";
+    const max=hasVariations?poVariationStock():99;
+    document.getElementById("poQtyPlus").disabled=soldOut||poQty>=max||poQty>=99;
+    document.getElementById("poQtyMinus").disabled=poQty<=1;
+    if(soldOut)confirm.textContent=productSoldOut(poProduct)?"SOLD OUT":"OPTION UNAVAILABLE";
+    updatePoPriceDisplay();
   }
+  function updatePoPriceDisplay(){
+    if(!poProduct)return;
+    const hasVariations=Array.isArray(poProduct.variations)&&poProduct.variations.length>0;
+    const percent=hasVariations?null:productDiscount(poProduct);
+    const priceEl=document.getElementById("poUnitPrice"),thumb=document.getElementById("poThumb");
+    if(percent)priceEl.innerHTML=`<span class="price-old">${fmt(poProduct.old)}</span><span class="price price-current-discount">${fmt(poProduct.price)}</span>`;
+    else priceEl.textContent=hasVariations&&!selectedPoVariation()?productPriceLabel(poProduct):fmt(poUnitPrice())+" each";
+    thumb.querySelector(".discount-badge")?.remove();
+    if(percent){const badge=document.createElement("span");badge.className="discount-badge";badge.textContent=`${percent}% OFF`;thumb.appendChild(badge);}
+  }
+  document.getElementById("poVariation").addEventListener("change",event=>{poVariationId=event.target.value||null;poQty=1;updatePoQtyUI();});
   document.getElementById("poQtyMinus").addEventListener("click", ()=>{
     if(poQty > 1){ poQty--; updatePoQtyUI(); }
   });
   document.getElementById("poQtyPlus").addEventListener("click", ()=>{
-    const max=poVariation?Number(poVariation.stock):99;
-    if(poQty<max){poQty++;updatePoQtyUI();}
+    const max=poProduct?.variations?.length?poVariationStock():99;
+    if(poQty<Math.min(99,max)){poQty++;updatePoQtyUI();}
   });
   document.querySelectorAll("[data-close-product-options]").forEach(el=>{
     el.addEventListener("click", closeProductOptions);
@@ -1598,11 +1657,13 @@
   document.getElementById("poConfirmBtn").addEventListener("click", ()=>{
     if(!poProduct) return;
     const currentProduct=PRODUCTS.find(p=>String(p.id)===String(poProduct.id));
-    if(!currentProduct||currentProduct.available===false){showToast(`${poProduct.name} is sold out`);updatePoAvailabilityUI();return;}
-    if(Array.isArray(currentProduct.variations)&&currentProduct.variations.length){const currentVariation=currentProduct.variations.find(v=>Number(v.id)===Number(poVariation?.id));if(!currentVariation||currentVariation.available===false||Number(currentVariation.stock)<poQty){showToast("That size is no longer available in the selected quantity");refreshLiveCatalogue();return;}}
+    if(!currentProduct||productSoldOut(currentProduct)){showToast(`${poProduct.name} is sold out`);updatePoAvailabilityUI();return;}
+    const selectedVariation=currentProduct.variations?.find(v=>String(v.id)===String(poVariationId));
+    if(currentProduct.variations?.length&&(!selectedVariation||!poVariationAvailable(selectedVariation)||poVariationStock()<poQty)){showToast(selectedVariation?.source==="jsonb"?"This option needs inventory setup before it can be ordered.":"Choose an available option and quantity");updatePoAvailabilityUI();return;}
+    if(!currentProduct.variations?.length&&poVariationId){showToast("The product options changed. Refresh the catalogue and try again.");return;}
     const replacement = document.getElementById("poReplacement").value;
     const note = document.getElementById("poNote").value.trim().slice(0, 300);
-    const availableBrands = Array.isArray(poProduct.brands) ? poProduct.brands.map(b => String(b).trim()).filter(Boolean) : [];
+    const availableBrands = Array.isArray(currentProduct.brands) ? currentProduct.brands.map(b => String(b).trim()).filter(Boolean) : [];
     const brand = document.getElementById("poBrand").value.trim();
 
     if(availableBrands.length && !brand){
@@ -1620,11 +1681,12 @@
       const line = cart.find(l=>l.lineId===poEditingLineId);
       if(line){
         line.qty = poQty;
-        line.variationId = poVariation?.id||null;
-        line.size = poVariation?.size||"";
+        line.variationId = selectedVariation?.id||null;
+        line.size = selectedVariation?.label||selectedVariation?.size||"";
         line.brand = brand;
         line.replacement = replacement;
         line.note = note;
+        line.variationId=selectedVariation?.id||null;
       }
       renderCart();
       closeProductOptions();
@@ -1636,17 +1698,16 @@
     // same instruction) already exists — otherwise it's a distinct decision
     // and must stay its own basket line, per spec.
     const existing = cart.find(l =>
-      l.productId === poProduct.id && Number(l.variationId||0)===Number(poVariation?.id||0) && l.brand === brand && l.replacement === replacement && l.note === note
+      String(l.productId) === String(poProduct.id) && String(l.variationId||"")===String(selectedVariation?.id||"") && l.brand === brand && l.replacement === replacement && l.note === note
     );
-    if(poVariation&&poVariationAvailable(poVariation)&&(existing?.qty||0)+poQty>Number(poVariation.stock)){showToast(`Only ${poVariation.stock} of ${poVariation.size} are available`);return;}
+    if(selectedVariation&&poVariationStock()<poQty){showToast(`Only ${poVariationStock()} of ${selectedVariation.label||selectedVariation.size} are available`);return;}
     if(existing){
       existing.qty += poQty;
     } else {
       cart.push({
         lineId: "line-" + (lineIdCounter++),
         productId: poProduct.id,
-        variationId: poVariation?.id||null,
-        size: poVariation?.size||"",
+        ...(selectedVariation?{variationId:selectedVariation.id,variationLabel:selectedVariation.label||selectedVariation.size||"",size:selectedVariation.label||selectedVariation.size||""}:{}),
         qty: poQty,
         brand,
         replacement,
@@ -1672,6 +1733,7 @@
       if(!p) return { ok:false, error:"That product is no longer available. Please refresh the page." };
       if(Array.isArray(p.variations)&&p.variations.length)return {ok:false,error:"Please open this product and choose a size before adding it to your basket."};
       if(p.available===false)return {ok:false,error:`${p.name} is sold out. Please choose another product.`};
+      if(p.variations?.length)return {ok:false,error:`${p.name} has options. Please choose one from the product catalogue first.`};
       const q = Number(qty);
       if(!Number.isInteger(q) || q < 1 || q > ASSISTANT_MAX_QTY) return { ok:false, error:`Please choose a quantity from 1 to ${ASSISTANT_MAX_QTY}.` };
       const brands = Array.isArray(p.brands) ? p.brands.map(b => String(b).trim()).filter(Boolean) : [];
@@ -1682,7 +1744,7 @@
       } else {
         chosen = "";
       }
-      const existing = cart.find(l => l.productId === p.id && !l.variationId && l.brand === chosen && l.replacement === "" && l.note === "");
+      const existing = cart.find(l => String(l.productId) === String(p.id) && !l.variationId && l.brand === chosen && l.replacement === "" && l.note === "");
       if(existing){
         existing.qty += q;
       } else {
@@ -1694,7 +1756,7 @@
     openCart(){ openCart(); },
     summary(){
       let count = 0, total = 0;
-      cart.forEach(l => { const p=PRODUCTS.find(x=>x.id===l.productId),v=p?.variations?.find(x=>Number(x.id)===Number(l.variationId));if(p){count+=l.qty;total+=l.qty*(v?Number(v.price):Number(p.price));} });
+      cart.forEach(l => { const p = PRODUCTS.find(x=>String(x.id)===String(l.productId)); if(p){ count += l.qty; total += l.qty * lineUnitPrice(l,p); } });
       return { count, total, lines: cart.length };
     }
   });
@@ -1941,7 +2003,7 @@
 
   function orderStatusLabel(status){return ({pending:"Order placed",awaiting_payment:"Awaiting payment",processing:"Processing",shipped:"Your order is on the way",delivered:"Delivered",cancelled:"Cancelled"})[status]||status.replaceAll("_"," ");}
   function orderTimeline(status){if(status==="cancelled")return [{label:"Order placed",done:true},{label:"Cancelled",current:true}];let steps=status==="awaiting_payment"?["Order placed","Awaiting payment"]:status==="pending"?["Order placed"]:["Order placed","Processing"];if(status==="shipped"||status==="delivered")steps.push("Dispatched","Your order is on the way");if(status==="delivered")steps.push("Delivered");return steps.map((label,index)=>({label,done:index<steps.length-1,current:index===steps.length-1}));}
-  function renderOrderDetails(o,panel){const status=o.status||"pending",paymentStatus=status==="awaiting_payment"?"Awaiting payment":o.paymentMethod==="cod"?"Pay on delivery":status==="cancelled"?"Payment status unavailable":"Paid/confirmed",address=o.address||{};const items=(o.items||[]).map(i=>{const product=PRODUCTS.find(p=>String(p.id)===String(i.productId)),image=product&&product.image?`<img src="${escapeHtml(cdnImg(product.image,160))}" alt="${escapeHtml(i.name)}" loading="lazy">`:"";return `<div class="order-detail-item">${image}<div><strong>${escapeHtml(i.name)}</strong><small>Qty ${Number(i.qty)||0} · ${fmt(i.price)} each${i.brand?" · "+escapeHtml(i.brand):""}</small>${i.note?`<small>Item note: ${escapeHtml(i.note)}</small>`:""}</div><b>${fmt((Number(i.price)||0)*(Number(i.qty)||0))}</b></div>`}).join("");panel.innerHTML=`<div class="order-detail-heading"><strong>Order ${window.MSSWhatsApp.ref(o.id)}</strong><a href="track-order.html?order=${encodeURIComponent(o.id)}">Open full tracking page</a></div><div class="order-detail-grid"><section><h4>Order progress</h4><ol class="order-timeline">${orderTimeline(status).map(step=>`<li class="${step.done?"done":""} ${step.current?"current":""}"><span>${step.done?"✓":""}</span>${step.label}</li>`).join("")}</ol><p><b>Placed:</b> ${new Date(o.createdAt).toLocaleString("en-GB")}</p><p><b>Payment:</b> ${escapeHtml(o.paymentMethod==="card"?"Card":o.paymentMethod==="points"?"Reward points":"Pay on delivery")} · ${escapeHtml(paymentStatus)}</p>${o.orderNote?`<p><b>Order note:</b> ${escapeHtml(o.orderNote)}</p>`:""}</section><section><h4>Delivery address</h4><p>${escapeHtml(o.customerName||currentUser?.name||"")}<br>${escapeHtml(o.phone||"")}<br>${escapeHtml([address.line1,address.line2,address.city,address.county,address.postcode,address.country].filter(Boolean).join(", "))}</p></section></div><h4>Items</h4>${items||"<p>No item details are available for this order.</p>"}<div class="order-detail-totals"><span>Subtotal</span><b>${fmt(o.subtotal??o.total)}</b>${Number(o.newsletterDiscount)>0?`<span>Newsletter offer${o.newsletterCouponCode?` (${escapeHtml(o.newsletterCouponCode)})`:""}</span><b>−${fmt(o.newsletterDiscount)}</b>`:""}<span>Delivery</span><b>${Number(o.deliveryFee||0)===0?"Free":fmt(o.deliveryFee)}</b>${Number(o.pointsValue)>0?`<span>Points used (${Number(o.pointsUsed)||0})</span><b>−${fmt(o.pointsValue)}</b>`:""}<strong>Order total</strong><strong>${fmt(o.total)}</strong>${Number(o.amountDue??o.total)<Number(o.total)?`<strong>Amount due</strong><strong>${fmt(o.amountDue)}</strong>`:""}</div>`;}
+  function renderOrderDetails(o,panel){const status=o.status||"pending",paymentStatus=status==="awaiting_payment"?"Awaiting payment":o.paymentMethod==="cod"?"Pay on delivery":status==="cancelled"?"Payment status unavailable":"Paid/confirmed",address=o.address||{};const items=(o.items||[]).map(i=>{const product=PRODUCTS.find(p=>String(p.id)===String(i.productId)),image=product&&product.image?`<img src="${escapeHtml(cdnImg(product.image,160))}" alt="${escapeHtml(i.name)}" loading="lazy">`:"",variation=i.variationLabel||i.size||"";return `<div class="order-detail-item">${image}<div><strong>${escapeHtml(i.name)}${variation?` · ${escapeHtml(variation)}`:""}</strong><small>Qty ${Number(i.qty)||0} · ${fmt(i.price)} each${i.brand?" · "+escapeHtml(i.brand):""}</small>${i.sku?`<small>SKU: ${escapeHtml(i.sku)}</small>`:""}${i.note?`<small>Item note: ${escapeHtml(i.note)}</small>`:""}</div><b>${fmt((Number(i.price)||0)*(Number(i.qty)||0))}</b></div>`}).join("");panel.innerHTML=`<div class="order-detail-heading"><strong>Order ${window.MSSWhatsApp.ref(o.id)}</strong><a href="track-order.html?order=${encodeURIComponent(o.id)}">Open full tracking page</a></div><div class="order-detail-grid"><section><h4>Order progress</h4><ol class="order-timeline">${orderTimeline(status).map(step=>`<li class="${step.done?"done":""} ${step.current?"current":""}"><span>${step.done?"✓":""}</span>${step.label}</li>`).join("")}</ol><p><b>Placed:</b> ${new Date(o.createdAt).toLocaleString("en-GB")}</p><p><b>Payment:</b> ${escapeHtml(o.paymentMethod==="card"?"Card":o.paymentMethod==="points"?"Reward points":"Pay on delivery")} · ${escapeHtml(paymentStatus)}</p>${o.orderNote?`<p><b>Order note:</b> ${escapeHtml(o.orderNote)}</p>`:""}</section><section><h4>Delivery address</h4><p>${escapeHtml(o.customerName||currentUser?.name||"")}<br>${escapeHtml(o.phone||"")}<br>${escapeHtml([address.line1,address.line2,address.city,address.county,address.postcode,address.country].filter(Boolean).join(", "))}</p></section></div><h4>Items</h4>${items||"<p>No item details are available for this order.</p>"}<div class="order-detail-totals"><span>Subtotal</span><b>${fmt(o.subtotal??o.total)}</b>${Number(o.newsletterDiscount)>0?`<span>Newsletter offer${o.newsletterCouponCode?` (${escapeHtml(o.newsletterCouponCode)})`:""}</span><b>−${fmt(o.newsletterDiscount)}</b>`:""}<span>Delivery</span><b>${Number(o.deliveryFee||0)===0?"Free":fmt(o.deliveryFee)}</b>${Number(o.pointsValue)>0?`<span>Points used (${Number(o.pointsUsed)||0})</span><b>−${fmt(o.pointsValue)}</b>`:""}<strong>Order total</strong><strong>${fmt(o.total)}</strong>${Number(o.amountDue??o.total)<Number(o.total)?`<strong>Amount due</strong><strong>${fmt(o.amountDue)}</strong>`:""}</div>`;}
   document.getElementById("myOrders").addEventListener("click",e=>{const b=e.target.closest(".order-details-toggle");if(!b)return;const panel=document.getElementById("details-"+CSS.escape(b.dataset.details));if(panel){const open=panel.hidden;panel.hidden=!open;b.setAttribute("aria-expanded",String(open));if(open){const order=(window.__myOrders||[]).find(o=>String(o.id)===String(b.dataset.details));if(order)renderOrderDetails(order,panel);}}});
   async function loadMyOrders(){
     const box = document.getElementById("myOrders");
@@ -2040,7 +2102,7 @@
 
   function checkoutCartTotal(){
     let total = 0;
-    cart.forEach(line=>{ const p=PRODUCTS.find(x=>x.id===line.productId),v=p?.variations?.find(x=>Number(x.id)===Number(line.variationId));if(p)total+=(v?Number(v.price):Number(p.price))*line.qty; });
+    cart.forEach(line=>{ const p = PRODUCTS.find(x=>String(x.id)===String(line.productId)); if(p) total += lineUnitPrice(line,p) * line.qty; });
     return Math.round(total * 100) / 100;
   }
 
@@ -2075,6 +2137,13 @@
       ? fmt(deliveryFee)
       : `FREE${checkoutDelivery.reason ? ` (${checkoutDelivery.reason})` : ""}`;
 
+    document.getElementById("checkoutItemsSummary").innerHTML = cart.map(line=>{
+      const product=PRODUCTS.find(p=>String(p.id)===String(line.productId));
+      if(!product)return "";
+      const variation=lineVariation(line,product),unit=lineUnitPrice(line,product);
+      return `<div class="checkout-item-row"><span><strong>${escapeHtml(product.name)}</strong>${variation?`<br>${escapeHtml(variation.label||variation.size||"Option")}`:""}<br>Qty ${Number(line.qty)||0} · ${fmt(unit)} each${line.brand?` · ${escapeHtml(line.brand)}`:""}${variation?.sku?` · SKU ${escapeHtml(variation.sku)}`:""}${line.note?`<br><small>Item instruction: ${escapeHtml(line.note)}</small>`:""}</span><strong>${fmt(unit*(Number(line.qty)||0))}</strong></div>`;
+    }).join("");
+
     const rows = [
       `<span>Product subtotal</span><span>${fmt(subtotal)}</span>`,
       ...(offerDiscount ? [`<span>Newsletter 5% offer</span><span>-${fmt(offerDiscount)}</span>`] : []),
@@ -2102,6 +2171,9 @@
     const unavailable=unavailableCartProducts();
     if(unavailable.length){showToast(`${unavailable.join(", ")} sold out — remove ${unavailable.length===1?"it":"them"} to continue`);return;}
     document.getElementById("checkoutError").textContent = "";
+    document.getElementById("checkoutCustomerDetails").textContent = currentUser
+      ? `${currentUser.name || "Customer"} · ${currentUser.email || ""}`
+      : "Your account name and email will be used for this order.";
     document.getElementById("usePointsToggle").checked = false;
     document.getElementById("pointsToUseInput").value = 0;
     document.getElementById("pointsPayControls").style.display = "none";
@@ -2214,6 +2286,7 @@
       productId: line.productId,
       variationId: line.variationId||null,
       qty: line.qty,
+      ...(line.variationId?{variationId:line.variationId}:{}),
       brand: line.brand || "",
       replacement: line.replacement || "",
       note: line.note || ""
@@ -2223,7 +2296,7 @@
     try{
       const res = await fetch("/api/orders", {
         method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({ items, paymentMethod, address: { line1, city, postcode }, phone, orderNote, pointsToUse: pointsUsed, newsletterCouponCode: checkoutOfferValid ? checkoutOfferCode : "" })
+        body: JSON.stringify({ items, paymentMethod, address: { line1, city, postcode, accessCode: document.getElementById("deliveryAccessCode").value.trim(), deliveryNote: document.getElementById("deliveryNote").value.trim(), deliveryPreference: document.getElementById("deliveryPreference").value.trim(), additionalInstructions: document.getElementById("deliveryAdditionalInstructions").value.trim() }, phone, orderNote, pointsToUse: pointsUsed, newsletterCouponCode: checkoutOfferValid ? checkoutOfferCode : "" })
       });
       const data = await res.json();
       if(!res.ok){ errEl.textContent = data.error || "Could not place order"; return; }

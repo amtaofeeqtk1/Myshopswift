@@ -1,8 +1,48 @@
 {
   "expo": {
-    "name":"MyShopSwift", "slug":"myshopswift", "scheme":"myshopswift", "version":"1.0.0", "orientation":"portrait", "userInterfaceStyle":"light",
-    "ios":{"supportsTablet":false,"bundleIdentifier":"co.uk.myshopswift.app"},
-    "android":{"package":"co.uk.myshopswift.app","adaptiveIcon":{"backgroundColor":"#F7F9FC"}},
-    "plugins":["expo-secure-store",["expo-web-browser",{"experimentalLauncherActivity":false}] ]
+    "name": "MyShopSwift",
+    "slug": "myshopswift",
+    "scheme": "myshopswift",
+    "version": "1.0.0",
+    "icon": "./assets/app-icon.png",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "ios": {
+      "supportsTablet": false,
+      "bundleIdentifier": "co.uk.myshopswift.app"
+    },
+    "android": {
+      "package": "co.uk.myshopswift.app",
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/app-icon-adaptive.png",
+        "backgroundColor": "#F7F9FC"
+      }
+    },
+    "plugins": [
+      "expo-secure-store",
+      [
+        "expo-web-browser",
+        {
+          "experimentalLauncherActivity": false
+        }
+      ],
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-logo.png",
+          "imageWidth": 270,
+          "resizeMode": "contain",
+          "backgroundColor": "#FFFFFF"
+        }
+      ],
+      "expo-font"
+    ],
+    "extra": {
+      "whatsappSupportNumber": "447739320205",
+      "eas": {
+        "projectId": "83451b57-edbe-4118-8ef5-1f6b13ebdb7e"
+      }
+    },
+    "owner": "myshopswift.co.uk"
   }
 }

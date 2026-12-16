@@ -83,9 +83,10 @@ async function otherQuery(sql, params = []) {
     const row = { id, name, icon, image }; if (i >= 0) store.categories[i] = row; else store.categories.push(row); return { rows: [] };
   }
   if (q.startsWith("INSERT INTO products")) {
-    const [id, name, category, price, old_price, icon, tag, image, description, brands, available] = params;
-    const row = { id, name, category, price: String(price), old_price, icon, tag, image, description, brands: JSON.parse(brands), available:available!==false };
-    const i = store.products.findIndex(p => p.id === id); if (i >= 0) store.products[i] = row; else store.products.push(row); return { rows: [] };
+    const [id, name, category, price, old_price, icon, tag, image, description, brands, available, variations, hasAvailability, hasVariations] = params;
+    const i = store.products.findIndex(p => p.id === id), old=i>=0?store.products[i]:null;
+    const row = { id, name, category, price: String(price), old_price, icon, tag, image, description, brands: JSON.parse(brands), available:hasAvailability?available!==false:old?.available!==false, variations:hasVariations?JSON.parse(variations):old?.variations||[] };
+    if (i >= 0) store.products[i] = row; else store.products.push(row); return { rows: [] };
   }
   if (q.startsWith("INSERT INTO product_variations")) { const [id,product_id,size_name,price,stock_quantity,available]=params;store.productVariations.push({id,product_id,size_name,price,stock_quantity,available});return {rows:[]}; }
   if (q.startsWith("SELECT setval(pg_get_serial_sequence('product_variations'")) return {rows:[]};
