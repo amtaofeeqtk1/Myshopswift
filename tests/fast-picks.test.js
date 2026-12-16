@@ -265,5 +265,5 @@ test("storefront and app read the shared API; no hard-coded picks remain", () =>
   assert.doesNotMatch(html, /class="stall-row"><span>/, "static sample rows removed from the homepage");
   assert.match(html, /fetch\("\/api\/fast-picks"/); assert.match(html, /fast-picks-updated/);
   assert.doesNotMatch(app, /\[1,27,8,17,28,13,9,32\]/, "hard-coded product ids removed from the app");
-  assert.match(app, /api\('\/api\/fast-picks'\)/);
+  assert.match(app, /api\('\/api\/fast-picks'(?:,\{cache:'no-store'\})?\)/);
 });

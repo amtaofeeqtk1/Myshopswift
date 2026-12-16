@@ -663,6 +663,12 @@
         <select id="pAvailability"><option value="available">Available</option><option value="sold_out">Sold Out</option></select>
       </div>
       <div class="field">
+        <label>Product variations (optional)</label>
+        <div class="hint">Add flexible options such as size, pack weight, volume or colour. Each option has its own price and stock count.</div>
+        <div id="pVariations" style="display:grid;gap:10px;margin:10px 0;"></div>
+        <button class="btn btn-outline btn-sm" type="button" id="addVariationBtn">+ Add variation</button>
+      </div>
+      <div class="field">
         <label>Description (optional)</label>
         <textarea id="pDescription" rows="3" placeholder="Shown to customers on the product-options screen" maxlength="400"></textarea>
       </div>
@@ -930,6 +936,7 @@
   let editingProductId = null;
   let editingCatId = null;
   let editingProductBrands = [];
+  let editingProductVariations = [];
 
   const toast = document.getElementById("toast");
   let toastTimer;
@@ -1210,7 +1217,7 @@
         <td class="icon-cell" data-label="Icon">${p.image ? `<img src="${escapeHtml(cdnImg(p.image, 96))}" alt="" style="width:32px;height:32px;object-fit:cover;">` : (p.icon||"—")}</td>
         <td data-label="Name"><strong>${escapeHtml(p.name)}</strong></td>
         <td data-label="Category">${escapeHtml(p.cat)}</td>
-        <td class="price-cell" data-label="Price">${fmt(p.price)}${p.old?`<span class="price-old">${fmt(p.old)}</span>`:""}</td>
+        <td class="price-cell" data-label="Price">${productPriceLabel(p)}${p.old&&!p.variations?.length?`<span class="price-old">${fmt(p.old)}</span>`:""}${p.variations?.length?`<div style="font-size:10px;color:#777;">${p.variations.filter(v=>v.enabled!==false&&v.available!==false&&Number(v.stock)>0).length} active options</div>`:""}</td>
         <td data-label="Tag">${p.tag?`<span class="tag-pill">${escapeHtml(p.tag)}</span>`:"—"}</td>
         <td data-label="Availability"><select class="filter product-availability" data-availability="${p.id}" aria-label="Availability for ${escapeHtml(p.name)}"><option value="available" ${p.available!==false?"selected":""}>Available</option><option value="sold_out" ${p.available===false?"selected":""}>Sold Out</option></select></td>
         <td class="actions" data-label="Actions">
@@ -1228,6 +1235,50 @@
       catch(error){sel.value=previous?"available":"sold_out";showToast(error.message||"Could not update availability");}
       finally{const current=document.querySelector(`[data-availability="${CSS.escape(sel.dataset.availability)}"]`);if(current)current.disabled=false;}
     }));
+  }
+
+  function productPriceLabel(product){
+    const prices=(Array.isArray(product.variations)?product.variations:[]).filter(v=>v.enabled!==false&&v.available!==false&&Number(v.stock)>0).map(v=>Number(v.price)).filter(Number.isFinite).sort((a,b)=>a-b);
+    if(!prices.length)return fmt(product.price);
+    if(prices[0]===prices[prices.length-1])return fmt(prices[0]);
+    return `${fmt(prices[0])}–${fmt(prices[prices.length-1])}`;
+  }
+
+  function renderProductVariations(){
+    const wrap=document.getElementById("pVariations");
+    wrap.innerHTML="";
+    editingProductVariations.forEach((variation,index)=>{
+      const row=document.createElement("div");
+      row.style.cssText="border:1px solid var(--line);padding:10px;border-radius:8px;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px;align-items:end;";
+      row.innerHTML=`<label>Option label<input data-variation-label maxlength="80" value="${escapeHtml(variation.label||variation.size||"")}" placeholder="e.g. 1.5kg, Medium, 500ml"></label><label>Price (£)<input data-variation-price type="number" min="0" step="0.01" value="${Number(variation.price)||0}"></label><label>Stock quantity<input data-variation-stock type="number" min="0" step="1" value="${Number(variation.stock)||0}"></label><label>SKU (optional)<input data-variation-sku maxlength="80" value="${escapeHtml(variation.sku||"")}" placeholder="e.g. RICE-15"></label><label style="display:flex;gap:6px;align-items:center;"><input data-variation-enabled type="checkbox" ${variation.enabled!==false?"checked":""}>Enabled</label><button class="btn btn-danger btn-sm" type="button" data-remove-variation="${index}">Remove</button>`;
+      row.querySelector("[data-remove-variation]").addEventListener("click",()=>{editingProductVariations.splice(index,1);renderProductVariations();});
+      wrap.appendChild(row);
+    });
+  }
+  document.getElementById("addVariationBtn").addEventListener("click",()=>{
+    editingProductVariations.push({id:`v-${Date.now()}-${editingProductVariations.length}`,label:"",price:0,stock:0,sku:"",enabled:true});
+    renderProductVariations();
+  });
+
+  function readProductVariations(){
+    const rows=[...document.querySelectorAll("#pVariations > div")];
+    if(rows.some(row=>!row.querySelector("[data-variation-price]").value.trim()||!row.querySelector("[data-variation-stock]").value.trim())){
+      showToast("Each variation needs a price and stock quantity");return null;
+    }
+    const variations=rows.map(row=>({
+      id:editingProductVariations[rows.indexOf(row)]?.id,
+      label:row.querySelector("[data-variation-label]").value.trim(),
+      price:Number(row.querySelector("[data-variation-price]").value),
+      stock:Number(row.querySelector("[data-variation-stock]").value),
+      sku:row.querySelector("[data-variation-sku]").value.trim(),
+      enabled:row.querySelector("[data-variation-enabled]").checked
+    }));
+    if(variations.some(v=>!v.label||!Number.isFinite(v.price)||v.price<0||!Number.isSafeInteger(v.stock)||v.stock<0)){
+      showToast("Each variation needs a label, valid price and whole-number stock");return null;
+    }
+    const skus=variations.map(v=>v.sku.toLowerCase()).filter(Boolean);
+    if(new Set(skus).size!==skus.length){showToast("Variation SKUs must be unique within this product");return null;}
+    return variations;
   }
 
   function renderCategories(){
@@ -1312,6 +1363,7 @@
       document.getElementById("pDescription").value = p.description || "";
       document.getElementById("pAvailability").value = p.available===false ? "sold_out" : "available";
       editingProductBrands = Array.isArray(p.brands) ? p.brands.map(b=>String(b).trim()).filter(Boolean) : [];
+      editingProductVariations = Array.isArray(p.variations) ? p.variations.map(v=>({...v,label:v.label||v.size||""})) : [];
     } else {
       document.getElementById("productModalTitle").textContent = "Add product";
       document.getElementById("pName").value = "";
@@ -1323,7 +1375,9 @@
       document.getElementById("pDescription").value = "";
       document.getElementById("pAvailability").value = "available";
       editingProductBrands = [];
+      editingProductVariations = [];
     }
+    renderProductVariations();
     renderProductBrandTags();
     document.getElementById("pBrandInput").value = "";
     pImageField.setValue(document.getElementById("pImage").value); // shows the current photo (or none)
@@ -1342,6 +1396,8 @@
     const description = document.getElementById("pDescription").value.trim() || undefined;
     const available = document.getElementById("pAvailability").value !== "sold_out";
     const brands = [...editingProductBrands];
+    const variations = readProductVariations();
+    if(variations===null)return;
 
     if(!name){ showToast("Give the product a name"); return; }
     if(!cat){ showToast("Add a category first"); return; }
@@ -1349,11 +1405,11 @@
 
     if(editingProductId){
       const p = PRODUCTS.find(x=>x.id===editingProductId);
-      Object.assign(p, { name, cat, icon, image, price, old, tag, description, brands, available });
+      Object.assign(p, { name, cat, icon, image, price, old, tag, description, brands, available, variations });
       if(!image) delete p.image;
       if(!description) delete p.description;
     } else {
-      PRODUCTS.push({ id: nextProductId++, name, cat, icon, image, price, old, tag, description, brands, available });
+      PRODUCTS.push({ id: nextProductId++, name, cat, icon, image, price, old, tag, description, brands, available, variations });
     }
     productModal.classList.remove("active");
     renderProducts();
@@ -1536,7 +1592,9 @@
       const itemsSummary = o.items.map(i=>{
         const product=PRODUCTS.find(p=>String(p.id)===String(i.productId));
         const thumb=product&&product.image?`<img src="${escapeHtml(cdnImg(product.image,120))}" alt="" style="width:36px;height:36px;object-fit:cover;border-radius:5px;vertical-align:middle;margin-right:6px;">`:"";
-        const bits = [`<div>${thumb}${i.qty}× ${escapeHtml(i.name)}</div>`];
+        const variation=i.variationLabel||i.size||"";
+        const bits = [`<div>${thumb}${i.qty}× ${escapeHtml(i.name)}${variation?` · ${escapeHtml(variation)}`:""}</div>`];
+        if(i.sku)bits.push(`<div style="font-size:10.5px;color:#444;">SKU: ${escapeHtml(i.sku)}</div>`);
         if(i.brand) bits.push(`<div style="font-size:10.5px;color:#444;">Brand: ${escapeHtml(i.brand)}</div>`);
         if(i.replacement){
           bits.push(`<div style="font-size:10.5px;color:var(--rust);">If unavailable: ${escapeHtml(REPLACEMENT_LABELS[i.replacement] || i.replacement)}</div>`);
@@ -1555,6 +1613,8 @@
       const deliveryLabel = o.deliveryFee > 0
         ? fmt(o.deliveryFee)
         : `FREE${o.deliveryFreeReason ? `<div style="font-size:10.5px;color:#888;">${escapeHtml(o.deliveryFreeReason)}</div>` : ""}`;
+      const orderAddress=o.address||{};
+      const deliveryInstructions=[['Access code',orderAddress.accessCode],['Delivery note',orderAddress.deliveryNote],['Preference',orderAddress.deliveryPreference],['Additional instructions',orderAddress.additionalInstructions]].filter(([,value])=>value).map(([label,value])=>`<div style="font-size:11px;color:#555;margin-top:4px;"><strong>${label}:</strong> ${escapeHtml(value)}</div>`).join("");
       tr.innerHTML = `
         <td data-label="Date">${new Date(o.createdAt).toLocaleString("en-GB")}<br><button class="btn btn-outline btn-sm order-pdf" data-order="${escapeHtml(o.id)}">Download PDF</button><br><span class="mono" style="font-size:11px;color:#888;" title="Order reference (what customers quote, e.g. on WhatsApp)">${escapeHtml(o.id.slice(0,8))}</span></td>
         <td data-label="Customer"><strong>${escapeHtml(o.customerName)}</strong><br><span class="mono" style="font-size:11px;color:#888;">${escapeHtml(o.customerEmail)}</span></td>
@@ -1566,7 +1626,7 @@
         <td class="price-cell" data-label="Total">${fmt(o.total)}${o.amountDue !== undefined && o.amountDue !== o.total ? `<div style="font-size:10.5px;color:#888;">Due: ${fmt(o.amountDue)}</div>` : ""}</td>
         <td data-label="Payment">${paymentLabel}</td>
         <td data-label="Points used" style="font-size:12px;">${pointsLabel}</td>
-        <td data-label="Address">${escapeHtml(o.address.line1)}, ${escapeHtml(o.address.city)} ${escapeHtml(o.address.postcode)}</td>
+        <td data-label="Address">${escapeHtml(orderAddress.line1||"")}, ${escapeHtml(orderAddress.line2||"")} ${escapeHtml(orderAddress.city||"")} ${escapeHtml(orderAddress.county||"")} ${escapeHtml(orderAddress.postcode||"")} ${escapeHtml(orderAddress.country||"")}${deliveryInstructions}</td>
         <td data-label="Order note" style="max-width:180px;font-size:12.5px;color:#555;">${o.orderNote ? escapeHtml(o.orderNote) : "—"}</td>
         <td data-label="Status"><select class="filter status-select" data-order="${o.id}">${ORDER_STATUSES.map(s=>`<option value="${s}" ${s===o.status?"selected":""}>${ORDER_STATUS_LABELS[s]}</option>`).join("")}</select><div data-sms-for="${o.id}">${smsCellHtml(o.id)}</div></td>`;
       tbody.appendChild(tr);
@@ -1602,7 +1662,7 @@
 
   document.getElementById("ordersBody").addEventListener("click",e=>{
     const b=e.target.closest(".order-pdf");if(!b)return;const o=(window.__orders||[]).find(x=>String(x.id)===b.dataset.order);if(!o)return;
-    const rowHtml=o.items.map(i=>{const p=PRODUCTS.find(x=>String(x.id)===String(i.productId));const img=p&&p.image?'<img src="'+escapeHtml(cdnImg(p.image,160))+'" style="width:48px;height:48px;object-fit:cover">':'';return '<tr><td>'+img+'</td><td>'+escapeHtml(i.name)+'</td><td>'+i.qty+'</td><td>£'+Number(i.price).toFixed(2)+'</td><td>£'+(i.qty*i.price).toFixed(2)+'</td></tr>';}).join('');
+    const rowHtml=o.items.map(i=>{const p=PRODUCTS.find(x=>String(x.id)===String(i.productId));const img=p&&p.image?'<img src="'+escapeHtml(cdnImg(p.image,160))+'" style="width:48px;height:48px;object-fit:cover">':'';const variation=i.variationLabel||i.size||'';return '<tr><td>'+img+'</td><td>'+escapeHtml(i.name)+(variation?' · '+escapeHtml(variation):'')+(i.sku?'<br><small>SKU: '+escapeHtml(i.sku)+'</small>':'')+(i.note?'<br><small>Item instruction: '+escapeHtml(i.note)+'</small>':'')+'</td><td>'+i.qty+'</td><td>£'+Number(i.price).toFixed(2)+'</td><td>£'+(i.qty*i.price).toFixed(2)+'</td></tr>';}).join('');
     const w=window.open('','_blank');if(!w){showToast('Allow pop-ups to download this order');return;}
     const address=o.address||{};const html='<!doctype html><html><head><title>MyShopSwift Order '+escapeHtml(o.id)+'</title><style>body{font:14px Arial;color:#252525;margin:40px}header{display:flex;justify-content:space-between;border-bottom:2px solid #a5482d;padding-bottom:12px}h1{color:#a5482d}table{width:100%;border-collapse:collapse;margin:24px 0}td,th{padding:10px;border-bottom:1px solid #ddd;text-align:left}.sum{text-align:right;line-height:1.8}@media print{button{display:none}}</style></head><body><header><div><img src="https://myshopswift.co.uk/assets/logo-cropped.jpg" style="height:52px;object-fit:contain"><div>Order summary</div></div><div><b>Order '+escapeHtml(o.id.slice(0,8))+'</b><br>'+new Date(o.createdAt).toLocaleString('en-GB')+'</div></header><h2>Customer</h2><p>'+escapeHtml(o.customerName)+' · '+escapeHtml(o.phone||'')+' · '+escapeHtml(o.customerEmail)+'</p><p>'+escapeHtml(address.line1||'')+' '+escapeHtml(address.line2||'')+'<br>'+escapeHtml(address.city||'')+' '+escapeHtml(address.county||'')+' '+escapeHtml(address.postcode||'')+' '+escapeHtml(address.country||'')+'</p><table><thead><tr><th></th><th>Product</th><th>Qty</th><th>Price</th><th>Total</th></tr></thead><tbody>'+rowHtml+'</tbody></table><div class="sum">Subtotal: £'+Number(o.subtotal||o.total).toFixed(2)+'<br>Newsletter offer: −£'+Number(o.newsletterDiscount||0).toFixed(2)+(o.newsletterCouponCode?' ('+escapeHtml(o.newsletterCouponCode)+')':'')+'<br>Delivery: £'+Number(o.deliveryFee||0).toFixed(2)+(o.pointsValue>0?'<br>Points discount: −£'+Number(o.pointsValue).toFixed(2):'')+'<br><b>Total: £'+Number(o.total).toFixed(2)+'</b><br>Payment: '+escapeHtml(o.paymentMethod||'')+'<br>Payment status: '+(o.status==='awaiting_payment'?'Pending':(o.paymentMethod==='cod'?'Not recorded':'Confirmed'))+'<br>Status: '+escapeHtml(o.status||'')+'</div><p>Thank you for shopping with MyShopSwift.</p><button onclick="window.print()">Print / Save as PDF</button></body></html>';
     w.document.open();w.document.write(html);w.document.close();setTimeout(()=>w.print(),500);

@@ -38,7 +38,7 @@ const PRODUCTS = [
 const CATEGORIES = [{ id: 1, name: 'Grains', image: '' }, { id: 2, name: 'Gadgets', image: '' }, { id: 3, name: 'Oils', image: '' }];
 
 function createEnv({ user = false } = {}) {
-  const env = { calls: [], toasts: [], alerts: [], hardwareHandlers: [], linkHandlers: [], dirty: false };
+  const env = { calls: [], toasts: [], alerts: [], hardwareHandlers: [], linkHandlers: [], dirty: false, catalogueRequest: null };
 
   // ---------- stubs ----------
   const host = name => name;
@@ -78,11 +78,12 @@ function createEnv({ user = false } = {}) {
     }
     throw new Error('stub: no apiRaw fixture for ' + p);
   };
-  const apiStub = { apiRaw, api: async p => { env.calls.push(p); return fixtures(p); }, imageUrl: p => p || '', saveSession: async () => {}, clearSession: async () => {} };
+  const apiStub = { apiRaw, api: async p => { env.calls.push(p); if (p === '/api/products' && env.catalogueRequest) return env.catalogueRequest(); return fixtures(p); }, imageUrl: p => p || '', saveSession: async () => {}, clearSession: async () => {} };
   const stubs = {
     'react-native': RN,
     'expo-linking': { getInitialURL: async () => null, addEventListener: (n, cb) => { env.linkHandlers.push(cb); return { remove() {} }; } },
     'expo-web-browser': { openAuthSessionAsync: async () => ({ type: 'cancel' }) },
+    'expo-constants': { __esModule: true, default: { expoConfig: { extra: { whatsappSupportNumber: '447739320205' } } } },
     '@expo/vector-icons': { Ionicons: 'Ionicons' }
   };
 
@@ -93,6 +94,7 @@ function createEnv({ user = false } = {}) {
     if (request === './api' || request === './src/api') return apiStub;
     if (parent && parent.filename === path.join(ROOT, 'App.tsx')) {
       if (request === './src/ClubcardScreen') return { __esModule: true, default: 'ClubcardScreen' };
+      if (request === './src/WhatsAppSupportButton') return { __esModule: true, default: () => React.createElement('TouchableOpacity', { accessibilityRole: 'button', accessibilityLabel: 'Need help? Contact MyShopSwift on WhatsApp' }, React.createElement('Text', null, 'Need help?')) };
     }
     return origLoad.apply(this, arguments);
   };
@@ -163,7 +165,7 @@ function createEnv({ user = false } = {}) {
   env.inputValue = placeholder => env.find(n => n.type === 'TextInput' && n.props.placeholder === placeholder).props.value;
   // The visible screen is identified by its distinctive heading/body text.
   env.screen = () => {
-    const marks = [['Swift Assistant', 'Assistant'], ['Shop the catalogue', 'Shop'], ['Delivery & payment', 'Checkout'], ['Your basket', 'Basket'], ['Your orders', 'Orders'], ['Swift Rewards', 'Rewards'], ['Add to basket', 'Product'], ['Your account', 'Account'], ['YOUR NEIGHBOURHOOD MARKET', 'Home']];
+    const marks = [['Swift Assistant', 'Assistant'], ['Shop the catalogue', 'Shop'], ['Delivery & payment', 'Checkout'], ['Your basket', 'Basket'], ['Your orders', 'Orders'], ['Swift Rewards', 'Rewards'], ['Add to basket', 'Product'], ['Your account', 'Account'], ['YOUR FAVOURITE NEIGHBOURHOOD MARKET', 'Home']];
     for (const [t, name] of marks) if (env.hasText(t)) return name;
     if (env.find(n => n.type === 'ClubcardScreen')) return 'Clubcard';
     if (env.hasText('Forgot password?') || env.hasText('Sign in')) return 'Account';

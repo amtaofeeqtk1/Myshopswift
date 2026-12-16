@@ -19,6 +19,8 @@ const path = require("path");
 const email = require("./email");
 const smsLib = require("./sms");
 const { normaliseUkCheckoutPhone } = require("./uk-phone");
+const { sanitizeOrderAddress } = require("./order-address");
+const productVariations = require("./product-variations");
 const { createNewsletter } = require("./newsletter");
 const { Pool } = require("pg");
 
@@ -206,9 +208,11 @@ app.post("/api/stripe-webhook", express.raw({ type: "application/json" }), async
       try {
         const order = await getOrderById(orderId);
         if (order && order.status === "awaiting_payment") {
-          await setOrderStatus(order.id, "cancelled");
-          if (order.newsletterCouponCode) await newsletter.releaseCoupon(order.id);
-          console.log("Expired card checkout closed for order " + order.id.slice(0, 8));
+          const cancelled = await cancelPendingCardOrderAndReleaseStock(order.id);
+          if (cancelled?.cancelled) {
+            if (order.newsletterCouponCode) await newsletter.releaseCoupon(order.id);
+            console.log("Expired card checkout closed for order " + order.id.slice(0, 8));
+          }
         }
       } catch (error) {
         console.error("[webhook] Failed to close expired checkout:", error.code || "database_error");
@@ -703,7 +707,7 @@ async function insertOrderIfProductsAvailable(order) {
     }
     const ids = [...new Set(order.items.map(item => Number(item.productId)))].sort((a,b)=>a-b);
     const result = await client.query(
-      `SELECT id, name, available FROM products WHERE id = ANY($1::int[]) ORDER BY id FOR SHARE`,
+      `SELECT id, name, price, available, variations FROM products WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`,
       [ids]
     );
     const byId = new Map(result.rows.map(row => [Number(row.id), row]));
@@ -713,13 +717,69 @@ async function insertOrderIfProductsAvailable(order) {
         await client.query("ROLLBACK");
         return { unavailableProduct: product ? product.name : item.name };
       }
+      const productPrice = Number(product.price);
+      const variation = item.variationId
+        ? productVariations.findVariation(product, item.variationId)
+        : null;
+      const authoritativePrice = variation ? Number(variation.price) : productPrice;
+      if (authoritativePrice !== Number(item.price) || (item.variationId && (!variation || variation.enabled === false || variation.available === false))) {
+        await client.query("ROLLBACK");
+        return { priceChanged: item.name };
+      }
+    }
+    const stock = productVariations.decrementVariationStock(result.rows, order.items);
+    if (!stock.ok) {
+      await client.query("ROLLBACK");
+      return { unavailableVariation: stock.product, variationLabel: stock.label };
+    }
+    for (const product of result.rows) {
+      if (order.items.some(item => String(item.productId) === String(product.id) && item.variationId)) {
+        await client.query(`UPDATE products SET variations=$1::jsonb WHERE id=$2`, [JSON.stringify(product.variations || []), product.id]);
+      }
     }
     await insertOrder(order, client);
     if (order.newsletterCouponCode) {
       await client.query("UPDATE newsletter_subscribers SET coupon_redeemed_order_id=$1,updated_at=NOW() WHERE first_order_coupon_code=$2", [order.id, order.newsletterCouponCode]);
     }
     await client.query("COMMIT");
-    return { unavailableProduct: null, couponError: null };
+    return { unavailableProduct: null, unavailableVariation: null, priceChanged: null, couponError: null };
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+// Card orders reserve variation stock before Stripe checkout. Release that
+// reservation exactly once when an unpaid checkout is cancelled or expires.
+async function cancelPendingCardOrderAndReleaseStock(orderId, userId = null) {
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const params = userId ? [orderId, userId] : [orderId];
+    const result = await client.query(
+      `SELECT id, user_id, status, items FROM orders WHERE id=$1${userId ? " AND user_id=$2" : ""} FOR UPDATE`,
+      params
+    );
+    const row = result.rows[0];
+    if (!row) { await client.query("ROLLBACK"); return null; }
+    if (row.status !== "awaiting_payment") {
+      await client.query("ROLLBACK");
+      return { status: row.status, cancelled: false };
+    }
+    const items = Array.isArray(row.items) ? row.items : [];
+    const ids = [...new Set(items.filter(item => item.variationId).map(item => Number(item.productId)))].sort((a,b)=>a-b);
+    if (ids.length) {
+      const products = await client.query(`SELECT id, variations FROM products WHERE id=ANY($1::int[]) ORDER BY id FOR UPDATE`, [ids]);
+      productVariations.restoreVariationStock(products.rows, items);
+      for (const product of products.rows) {
+        await client.query(`UPDATE products SET variations=$1::jsonb WHERE id=$2`, [JSON.stringify(product.variations || []), product.id]);
+      }
+    }
+    await client.query(`UPDATE orders SET status='cancelled' WHERE id=$1`, [orderId]);
+    await client.query("COMMIT");
+    return { status: "cancelled", cancelled: true };
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
     throw error;
@@ -881,6 +941,7 @@ function rowToProduct(row) {
     image: row.image || "",
     description: row.description || "",
     brands: Array.isArray(row.brands) ? row.brands : [],
+    variations: productVariations.normalizeVariations(Array.isArray(row.variations) ? row.variations : [], row.name),
     available: row.available !== false
   };
   if (row.old_price !== null && row.old_price !== undefined) out.old = Number(row.old_price);
@@ -936,18 +997,23 @@ async function replaceCatalogue(data) {
       );
     }
     for (const p of data.products) {
+      const variations = Object.prototype.hasOwnProperty.call(p, "variations")
+        ? productVariations.normalizeVariations(p.variations, p.name)
+        : [];
       await client.query(
-        `INSERT INTO products (id, name, category, price, old_price, icon, tag, image, description, brands, available)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+        `INSERT INTO products (id, name, category, price, old_price, icon, tag, image, description, brands, available, variations)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
          ON CONFLICT (id) DO UPDATE SET
            name = EXCLUDED.name, category = EXCLUDED.category, price = EXCLUDED.price,
            old_price = EXCLUDED.old_price, icon = EXCLUDED.icon, tag = EXCLUDED.tag,
            image = EXCLUDED.image, description = EXCLUDED.description, brands = EXCLUDED.brands,
-           available = CASE WHEN $12 THEN EXCLUDED.available ELSE products.available END`,
+           available = CASE WHEN $13 THEN EXCLUDED.available ELSE products.available END,
+           variations = CASE WHEN $14 THEN EXCLUDED.variations ELSE products.variations END`,
         [
           p.id, p.name || "", p.cat || "", p.price ?? 0, p.old ?? null,
           p.icon || "", p.tag || "", p.image || "", p.description || "",
-          JSON.stringify(p.brands || []), p.available !== false, Object.prototype.hasOwnProperty.call(p, "available")
+          JSON.stringify(p.brands || []), p.available !== false, JSON.stringify(variations),
+          Object.prototype.hasOwnProperty.call(p, "available"), Object.prototype.hasOwnProperty.call(p, "variations")
         ]
       );
     }
@@ -980,11 +1046,23 @@ function validateCatalogue(data) {
     if (!c.id || !c.name) return "Every category needs an id and a name";
     if (badImage(c.image)) return `Invalid image on category "${c.name}"`;
   }
+  const skuOwners = new Map();
   for (const p of data.products) {
     if (!p.id || !p.name || !p.cat) return "Every product needs an id, name, and category";
     if (badImage(p.image)) return `Invalid image on "${p.name}"`;
     if (typeof p.price !== "number" || p.price < 0) return `Invalid price on "${p.name}"`;
     if (p.available !== undefined && typeof p.available !== "boolean") return `Invalid availability on "${p.name}"`;
+    if (p.variations !== undefined) {
+      let variations;
+      try { variations = productVariations.normalizeVariations(p.variations, p.name); }
+      catch (error) { return error.message; }
+      for (const variation of variations) {
+        if (!variation.sku) continue;
+        const key = variation.sku.toLowerCase();
+        if (skuOwners.has(key)) return `Variation SKU "${variation.sku}" is already used by ${skuOwners.get(key)}`;
+        skuOwners.set(key, `${p.name} (${variation.label})`);
+      }
+    }
   }
   return null;
 }
@@ -1761,13 +1839,7 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   if (!PAYMENT_METHODS.has(paymentMethod)) return res.status(400).json({ error: "Choose a payment method" });
   // Only known text fields are kept, trimmed and length-limited — the whole
   // client-supplied object used to be stored as-is.
-  const ADDRESS_FIELDS = { line1: 200, line2: 200, city: 100, county: 100, postcode: 20, country: 100 };
-  const cleanAddress = {};
-  if (address && typeof address === "object") {
-    for (const [field, maxLen] of Object.entries(ADDRESS_FIELDS)) {
-      if (typeof address[field] === "string" && address[field].trim()) cleanAddress[field] = address[field].trim().slice(0, maxLen);
-    }
-  }
+  const cleanAddress = sanitizeOrderAddress(address);
   if (!cleanAddress.line1 || !cleanAddress.city || !cleanAddress.postcode) {
     return res.status(400).json({ error: "A delivery address is required" });
   }
@@ -1786,29 +1858,20 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     console.error("[orders] Failed to load catalogue for order validation:", error.message);
     return res.status(500).json({ error: "Could not verify product prices — please try again" });
   }
-  const lineItems = [];
-  let subtotal = 0;
-  for (const item of items) {
-    const p = products.find(x => x.id === item.productId);
-    if (!p) return res.status(400).json({ error: `Product ${item.productId} no longer exists` });
-    if (p.available === false) return res.status(409).json({ error: `${p.name} is sold out. Remove it from your basket to continue.` });
-    const qty = Math.min(99, Math.max(1, parseInt(item.qty, 10) || 1));
-
-    // Per-item replacement preference and special instruction, captured in
-    // the product-options step before the item ever reaches the basket.
-    const replacement = REPLACEMENT_OPTIONS.has(item.replacement) ? item.replacement : "";
-    const note = typeof item.note === "string" ? item.note.trim().slice(0, 300) : "";
-    const availableBrands = Array.isArray(p.brands) ? p.brands.map(b => String(b).trim()).filter(Boolean) : [];
-    const brand = typeof item.brand === "string" ? item.brand.trim() : "";
-
-    if(availableBrands.length){
-      if(!brand) return res.status(400).json({ error: `Please select a brand for "${p.name}"` });
-      if(!availableBrands.includes(brand)) return res.status(400).json({ error: `Invalid brand selected for "${p.name}"` });
-    }
-
-    lineItems.push({ productId: p.id, name: p.name, price: p.price, qty, brand, replacement, note });
-    subtotal += p.price * qty;
+  const preparedLines = productVariations.prepareOrderLineItems(products, items);
+  if (!preparedLines.ok) {
+    if (preparedLines.reason === "product_missing") return res.status(400).json({ error: `Product ${preparedLines.name} no longer exists` });
+    if (preparedLines.reason === "product_unavailable") return res.status(409).json({ error: `${preparedLines.name} is sold out. Remove it from your basket to continue.` });
+    if (preparedLines.reason === "variation_required") return res.status(400).json({ error: `Choose an option for ${preparedLines.name} before checking out.` });
+    if (preparedLines.reason === "unexpected_variation") return res.status(400).json({ error: `${preparedLines.name} no longer has that option. Refresh the catalogue and try again.` });
+    if (preparedLines.reason === "variation_invalid") return res.status(400).json({ error: `That option is not valid for ${preparedLines.name}. Refresh the catalogue and try again.` });
+    if (preparedLines.reason === "variation_unavailable" || preparedLines.reason === "insufficient_stock") return res.status(409).json({ error: `${preparedLines.name} — ${preparedLines.variation?.label || "selected option"} is unavailable in that quantity.` });
+    if (preparedLines.reason === "brand_required") return res.status(400).json({ error: `Please select a brand for "${preparedLines.name}"` });
+    if (preparedLines.reason === "brand_invalid") return res.status(400).json({ error: `Invalid brand selected for "${preparedLines.name}"` });
+    return res.status(400).json({ error: `Enter a valid quantity for ${preparedLines.name}.` });
   }
+  const lineItems = preparedLines.items;
+  let subtotal = lineItems.reduce((sum, item) => sum + item.price * item.qty, 0);
   subtotal = Math.round(subtotal * 100) / 100;
 
   let cleanNewsletterCoupon = "";
@@ -1932,14 +1995,15 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   }
 
   let unavailableProduct = null;
+  let orderAvailabilityResult;
   try {
-    const result = await insertOrderIfProductsAvailable(order);
-    unavailableProduct = result.unavailableProduct;
-    if (result.couponError) {
+    orderAvailabilityResult = await insertOrderIfProductsAvailable(order);
+    unavailableProduct = orderAvailabilityResult.unavailableProduct;
+    if (orderAvailabilityResult.couponError) {
       if (order.pointsDeducted) {
         await rewards.awardPoints({ userId:req.user.id,type:"payment_reversal",points:pointsUsed,reason:"Refund: newsletter offer validation failed",orderId:null,refId:`payment-reversal:${order.id}`,allowNegativeBalance:true }).catch(e => console.error("[rewards] CRITICAL: points refund after offer failure:", e.message));
       }
-      return res.status(409).json({ error: result.couponError });
+      return res.status(409).json({ error: orderAvailabilityResult.couponError });
     }
   } catch (error) {
     console.error("[orders] Failed to save order:", error.message);
@@ -1964,6 +2028,17 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     }
     return res.status(409).json({ error: `${unavailableProduct} is sold out. Remove it from your basket and place your order again.` });
   }
+  if (orderAvailabilityResult.unavailableVariation || orderAvailabilityResult.priceChanged) {
+    if (order.pointsDeducted) {
+      await rewards.awardPoints({
+        userId: req.user.id, type: "payment_reversal", points: pointsUsed,
+        reason: "Refund: selected product option changed", orderId: null, refId: `payment-reversal:${order.id}`,
+        allowNegativeBalance: true
+      }).catch(e => console.error("[rewards] CRITICAL: failed to refund points after variation change:", e.message));
+    }
+    if (orderAvailabilityResult.priceChanged) return res.status(409).json({ error: "A product price changed while you were checking out. Review your basket and try again." });
+    return res.status(409).json({ error: `${orderAvailabilityResult.unavailableVariation} — ${orderAvailabilityResult.variationLabel} is no longer available in that quantity.` });
+  }
 
   // Best-effort: save the phone number on the account so future checkouts
   // can prefill it. Never blocks the order response.
@@ -1986,37 +2061,9 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   // order, Stripe is only ever charged the discounted amountDue — as a
   // single consolidated line item, since Stripe Checkout has no concept of
   // a negative "points discount" line.
-  const stripeLineItems = pointsUsed > 0 || newsletterDiscount > 0
-    ? [{
-        price_data: {
-          currency: "gbp",
-          product_data: { name: `MyShopSwift order${newsletterDiscount ? " (includes newsletter 5% offer)" : ""}${pointsUsed ? ` (£${pointsValue.toFixed(2)} paid with points)` : ""}` },
-          unit_amount: Math.round(amountDue * 100)
-        },
-        quantity: 1
-      }]
-    : lineItems.map(li => ({
-        price_data: {
-          currency: "gbp",
-          product_data: { name: li.brand ? `${li.name} — ${li.brand}` : li.name },
-          unit_amount: Math.round(li.price * 100)
-        },
-        quantity: li.qty
-      }));
-
-  // Delivery fee must be included in what Stripe actually charges — added
-  // as its own line item whenever it isn't already folded into the
-  // points-consolidated line above.
-  if (pointsUsed === 0 && newsletterDiscount === 0 && deliveryFee > 0) {
-    stripeLineItems.push({
-      price_data: {
-        currency: "gbp",
-        product_data: { name: "Delivery" },
-        unit_amount: Math.round(deliveryFee * 100)
-      },
-      quantity: 1
-    });
-  }
+  const stripeLineItems = productVariations.stripeLineItemsForOrder(lineItems, {
+    pointsUsed, newsletterDiscount, amountDue, pointsValue, deliveryFee
+  });
 
   try {
     const session = await stripe.checkout.sessions.create({
@@ -2038,10 +2085,8 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     res.status(201).json({ order, checkoutUrl: session.url });
   } catch (error) {
     console.error("[orders] Stripe checkout session creation failed:", error.message);
-    if (order.newsletterCouponCode) {
-      await setOrderStatus(order.id, "cancelled").catch(() => {});
-      await newsletter.releaseCoupon(order.id).catch(e => console.error("[newsletter] offer release failed:", e.code || "database_error"));
-    }
+    await cancelPendingCardOrderAndReleaseStock(order.id).catch(e => console.error("[orders] failed to release reserved variation stock:", e.message));
+    if (order.newsletterCouponCode) await newsletter.releaseCoupon(order.id).catch(e => console.error("[newsletter] offer release failed:", e.code || "database_error"));
     res.status(500).json({ error: "Could not start card checkout" });
   }
 });
@@ -2052,12 +2097,10 @@ app.post("/api/orders/:id/cancel-card-checkout", requireAuth, async (req,res) =>
   try {
     const order=await getOrderById(req.params.id);
     if(!order||order.userId!==req.user.id)return res.status(404).json({error:"Order not found"});
-    if(order.status==="awaiting_payment"){
-      await setOrderStatus(order.id,"cancelled");
-      if(order.newsletterCouponCode)await newsletter.releaseCoupon(order.id);
-      order.status="cancelled";
-    }
-    res.json({ok:true,status:order.status});
+    const result=await cancelPendingCardOrderAndReleaseStock(order.id,req.user.id);
+    if(!result)return res.status(404).json({error:"Order not found"});
+    if(result.cancelled&&order.newsletterCouponCode)await newsletter.releaseCoupon(order.id);
+    res.json({ok:true,status:result.status});
   }catch(error){console.error("[orders] Failed to cancel card checkout:",error.message);res.status(500).json({error:"Could not update cancelled checkout"});}
 });
 
@@ -2219,8 +2262,16 @@ app.put("/api/orders/:id/status", requireAdmin, async (req, res) => {
       }
     }
 
+    if (status === "cancelled" && previousStatus === "awaiting_payment") {
+      const cancellation = await cancelPendingCardOrderAndReleaseStock(order.id);
+      if (!cancellation) return res.status(404).json({ error: "Order not found" });
+      if (!cancellation.cancelled && cancellation.status !== "cancelled") {
+        return res.status(409).json({ error: "The order status changed. Refresh and try again." });
+      }
+    } else {
+      await setOrderStatus(order.id, status);
+    }
     order.status = status;
-    await setOrderStatus(order.id, status);
     if (status === "cancelled" && previousStatus !== "cancelled" && order.newsletterCouponCode) {
       await newsletter.releaseCoupon(order.id).catch(error => console.error("[newsletter] offer release failed:", error.code || "database_error"));
     }

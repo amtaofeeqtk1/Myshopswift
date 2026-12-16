@@ -47,13 +47,15 @@ async function migrateProducts() {
         image TEXT DEFAULT '',
         description TEXT DEFAULT '',
         brands JSONB DEFAULT '[]'::jsonb,
-        available BOOLEAN NOT NULL DEFAULT TRUE
+        available BOOLEAN NOT NULL DEFAULT TRUE,
+        variations JSONB NOT NULL DEFAULT '[]'::jsonb
       );
     `);
     // Table may already exist from before "brands" was added — this is a
     // no-op if the column is already there.
     await pool.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS brands JSONB DEFAULT '[]'::jsonb;`);
     await pool.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS available BOOLEAN NOT NULL DEFAULT TRUE;`);
+    await pool.query(`ALTER TABLE products ADD COLUMN IF NOT EXISTS variations JSONB NOT NULL DEFAULT '[]'::jsonb;`);
 
     for (const category of categories) {
       await pool.query(
@@ -90,9 +92,10 @@ async function migrateProducts() {
           tag,
           image,
           description,
-          brands
+          brands,
+          variations
         )
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
         ON CONFLICT (id)
         DO UPDATE SET
           name = EXCLUDED.name,
@@ -103,7 +106,8 @@ async function migrateProducts() {
           tag = EXCLUDED.tag,
           image = EXCLUDED.image,
           description = EXCLUDED.description,
-          brands = EXCLUDED.brands;
+          brands = EXCLUDED.brands,
+          variations = CASE WHEN $12 THEN EXCLUDED.variations ELSE products.variations END;
         `,
         [
           product.id,
@@ -115,7 +119,9 @@ async function migrateProducts() {
           product.tag || "",
           product.image || "",
           product.description || "",
-          JSON.stringify(product.brands || [])
+          JSON.stringify(product.brands || []),
+          JSON.stringify(product.variations || []),
+          Object.prototype.hasOwnProperty.call(product, "variations")
         ]
       );
     }
