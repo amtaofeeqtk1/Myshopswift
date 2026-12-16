@@ -1,5 +1,6 @@
--- Durable per-size pricing and stock for catalogue products.
--- server.js also runs this idempotently at startup for existing installations.
+-- Additive variation schema used by the integrated application.
+-- The table is authoritative for writes and inventory. JSONB remains as a
+-- backward-compatible read fallback and is never synchronized by this file.
 CREATE TABLE IF NOT EXISTS product_variations (
   id BIGSERIAL PRIMARY KEY,
   product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
@@ -9,3 +10,18 @@ CREATE TABLE IF NOT EXISTS product_variations (
   available BOOLEAN NOT NULL DEFAULT TRUE,
   UNIQUE (product_id, size_name)
 );
+
+ALTER TABLE products
+  ADD COLUMN IF NOT EXISTS variations JSONB NOT NULL DEFAULT '[]'::jsonb;
+
+DO $$ BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = 'products_variations_is_array'
+      AND conrelid = 'products'::regclass
+  ) THEN
+    ALTER TABLE products
+      ADD CONSTRAINT products_variations_is_array
+      CHECK (jsonb_typeof(variations) = 'array') NOT VALID;
+  END IF;
+END $$;

@@ -704,7 +704,7 @@ async function insertOrderIfProductsAvailable(order) {
     }
     const ids = [...new Set(order.items.map(item => Number(item.productId)))].sort((a,b)=>a-b);
     const result = await client.query(
-      `SELECT id, name, available FROM products WHERE id = ANY($1::int[]) ORDER BY id FOR SHARE`,
+      `SELECT id, name, price, available FROM products WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE`,
       [ids]
     );
     const byId = new Map(result.rows.map(row => [Number(row.id), row]));
@@ -716,7 +716,7 @@ async function insertOrderIfProductsAvailable(order) {
       }
       if (item.variationId) {
         const variationResult = await client.query(
-          `SELECT id,size_name,stock_quantity,available FROM product_variations WHERE id=$1 AND product_id=$2 FOR UPDATE`,
+          `SELECT id,size_name,price,stock_quantity,available FROM product_variations WHERE id=$1 AND product_id=$2 FOR UPDATE`,
           [item.variationId, item.productId]
         );
         const variation = variationResult.rows[0];
@@ -724,7 +724,21 @@ async function insertOrderIfProductsAvailable(order) {
           await client.query("ROLLBACK");
           return { unavailableProduct: `${item.size || variation?.size_name || "Selected size"} of ${product.name}` };
         }
-        await client.query(`UPDATE product_variations SET stock_quantity=stock_quantity-$1 WHERE id=$2`, [item.qty, item.variationId]);
+        if (Number(variation.price) !== Number(item.price)) {
+          await client.query("ROLLBACK");
+          return { priceChanged: item.name };
+        }
+        const deduction = await client.query(
+          `UPDATE product_variations SET stock_quantity=stock_quantity-$1 WHERE id=$2 AND product_id=$3 AND stock_quantity >= $1 RETURNING id`,
+          [item.qty, item.variationId, item.productId]
+        );
+        if (!deduction.rowCount) {
+          await client.query("ROLLBACK");
+          return { unavailableProduct: `${item.size || variation.size_name} of ${product.name}` };
+        }
+      } else if (Number(product.price) !== Number(item.price)) {
+        await client.query("ROLLBACK");
+        return { priceChanged: item.name };
       }
     }
     await insertOrder(order, client);
@@ -890,7 +904,10 @@ async function cancelOrderAndRestockVariations(id) {
       for (const item of items) {
         if (!item.variationId) continue;
         variationsRestocked = true;
-        await client.query(`UPDATE product_variations SET stock_quantity=stock_quantity+$1 WHERE id=$2`, [Math.max(1, Number(item.qty)||1), item.variationId]);
+        await client.query(
+          `UPDATE product_variations SET stock_quantity=stock_quantity+$1 WHERE id=$2 AND product_id=$3`,
+          [Math.max(1, Number(item.qty)||1), item.variationId, item.productId]
+        );
       }
     }
     await client.query("COMMIT");
@@ -919,20 +936,48 @@ function rowToProduct(row) {
     image: row.image || "",
     description: row.description || "",
     brands: Array.isArray(row.brands) ? row.brands : [],
+    // The JSONB column is retained as a read-only compatibility fallback.
+    // A non-empty product_variations result replaces this value below.
+    variations: normalizeJsonbVariations(row.variations, row.name),
     available: row.available !== false
   };
-  if (Array.isArray(row.variations)) out.variations = row.variations.map(rowToVariation);
   if (row.old_price !== null && row.old_price !== undefined) out.old = Number(row.old_price);
   return out;
+}
+
+function normalizeJsonbVariations(value, productName = "product") {
+  if (!Array.isArray(value)) return [];
+  return value.map((variation, index) => {
+    const label = String(variation?.label ?? variation?.size ?? "").trim();
+    const price = Number(variation?.price);
+    const stock = Number(variation?.stock);
+    const enabled = variation?.enabled !== false && variation?.available !== false;
+    return {
+      ...variation,
+      id: String(variation?.id ?? `jsonb-${index + 1}`),
+      label,
+      size: label,
+      price: Number.isFinite(price) ? price : 0,
+      stock: Number.isSafeInteger(stock) && stock >= 0 ? stock : 0,
+      sku: String(variation?.sku || ""),
+      enabled,
+      available: enabled && variation?.available !== false && stock > 0,
+      source: "jsonb"
+    };
+  }).filter(v => v.label && Number.isFinite(v.price));
 }
 
 function rowToVariation(row) {
   return {
     id: Number(row.id),
+    label: row.size_name,
     size: row.size_name,
     price: Number(row.price),
     stock: Number(row.stock_quantity),
-    available: row.available !== false
+    sku: row.sku || "",
+    enabled: row.enabled !== false,
+    available: row.available !== false && Number(row.stock_quantity) > 0,
+    source: "table"
   };
 }
 
@@ -965,7 +1010,10 @@ async function getCatalogue() {
   }
   return {
     categories: catResult.rows.map(rowToCategory),
-    products: prodResult.rows.map(row => ({ ...rowToProduct(row), variations: variations.get(Number(row.id)) || [] }))
+    products: prodResult.rows.map(row => {
+      const tableVariations = variations.get(Number(row.id)) || [];
+      return { ...rowToProduct(row), variations: tableVariations.length ? tableVariations : normalizeJsonbVariations(row.variations, row.name) };
+    })
   };
 }
 
@@ -981,15 +1029,15 @@ async function getProducts() {
     if (!variations.has(key)) variations.set(key, []);
     variations.get(key).push(rowToVariation(row));
   }
-  return result.rows.map(row => ({ ...rowToProduct(row), variations: variations.get(Number(row.id)) || [] }));
+  return result.rows.map(row => {
+    const tableVariations = variations.get(Number(row.id)) || [];
+    return { ...rowToProduct(row), variations: tableVariations.length ? tableVariations : normalizeJsonbVariations(row.variations, row.name) };
+  });
 }
 
-// The admin catalogue editor saves the whole categories+products payload
-// in one go, same as the old JSON version did by overwriting the whole
-// file — so a full save here means "the submitted set is now the complete
-// set": anything not included gets deleted, everything included is upserted.
-// Wrapped in a transaction so a save can never leave the catalogue half
-// written if it fails partway through.
+// The admin publishes categories and products together. Product publishing is
+// deliberately an upsert: an omitted product is not a deletion request.
+// Wrapped in a transaction so a save cannot leave the catalogue half written.
 async function replaceCatalogue(data) {
   await ensureProductVariationsSchema();
   const client = await db.connect();
@@ -997,18 +1045,13 @@ async function replaceCatalogue(data) {
     await client.query("BEGIN");
 
     const categoryIds = data.categories.map(c => c.id);
-    const productIds = data.products.map(p => p.id);
-
     if (categoryIds.length) {
       await client.query(`DELETE FROM categories WHERE id != ALL($1::text[])`, [categoryIds]);
     } else {
       await client.query(`DELETE FROM categories`);
     }
-    if (productIds.length) {
-      await client.query(`DELETE FROM products WHERE id != ALL($1::int[])`, [productIds]);
-    } else {
-      await client.query(`DELETE FROM products`);
-    }
+    // Catalogue publishing is an upsert operation. Missing IDs are not
+    // deletion instructions; product removal must use an explicit action.
 
     for (const c of data.categories) {
       await client.query(
@@ -1032,16 +1075,34 @@ async function replaceCatalogue(data) {
           JSON.stringify(p.brands || []), p.available !== false, Object.prototype.hasOwnProperty.call(p, "available")
         ]
       );
-      await client.query(`DELETE FROM product_variations WHERE product_id = $1`, [p.id]);
-      for (const variation of p.variations || []) {
-        await client.query(
-          `INSERT INTO product_variations (id, product_id, size_name, price, stock_quantity, available)
-           VALUES (COALESCE($1::bigint, nextval(pg_get_serial_sequence('product_variations','id'))),$2,$3,$4,$5,$6)`,
-          [variation.id || null, p.id, variation.size.trim(), variation.price, variation.stock, variation.available !== false]
-        );
+      // Variation rows are touched only for an explicit variation-editor
+      // submission. JSONB fallback payloads and ordinary product edits never
+      // copy or erase inventory rows.
+      if (p.variationsEdited === true && Array.isArray(p.variations)) {
+        await client.query(`SELECT id FROM product_variations WHERE product_id=$1 ORDER BY id FOR UPDATE`, [p.id]);
+        const retainedIds = p.variations.map(v => Number(v.id)).filter(Number.isSafeInteger);
+        if (retainedIds.length) {
+          await client.query(`DELETE FROM product_variations WHERE product_id=$1 AND id != ALL($2::bigint[])`, [p.id, retainedIds]);
+        } else {
+          await client.query(`DELETE FROM product_variations WHERE product_id=$1`, [p.id]);
+        }
+        for (const variation of p.variations) {
+          const id = Number(variation.id);
+          const hasTableId = Number.isSafeInteger(id) && id > 0 && variation.source === "table";
+          if (hasTableId) {
+            await client.query(
+              `UPDATE product_variations SET size_name=$1,price=$2,stock_quantity=$3,available=$4 WHERE id=$5 AND product_id=$6`,
+              [variation.size.trim(), variation.price, variation.stock, variation.available !== false, id, p.id]
+            );
+          } else if (variation.source !== "jsonb") {
+            await client.query(
+              `INSERT INTO product_variations (product_id,size_name,price,stock_quantity,available) VALUES ($1,$2,$3,$4,$5)`,
+              [p.id, variation.size.trim(), variation.price, variation.stock, variation.available !== false]
+            );
+          }
+        }
       }
     }
-    await client.query(`SELECT setval(pg_get_serial_sequence('product_variations','id'), COALESCE(MAX(id),1), MAX(id) IS NOT NULL) FROM product_variations`);
 
     await client.query("COMMIT");
   } catch (error) {
@@ -1077,6 +1138,7 @@ function validateCatalogue(data) {
     if (badImage(p.image)) return `Invalid image on "${p.name}"`;
     if (typeof p.price !== "number" || p.price < 0) return `Invalid price on "${p.name}"`;
     if (p.available !== undefined && typeof p.available !== "boolean") return `Invalid availability on "${p.name}"`;
+    if (p.variationsEdited !== undefined && typeof p.variationsEdited !== "boolean") return `Invalid variation edit flag on "${p.name}"`;
     if (p.variations !== undefined) {
       if (!Array.isArray(p.variations)) return `Invalid sizes on "${p.name}"`;
       const names = new Set();
@@ -1088,6 +1150,10 @@ function validateCatalogue(data) {
         if (!Number.isSafeInteger(stock) || stock < 0 || stock > 2147483647) return `Invalid stock for size "${size}" on "${p.name}"`;
         if (v.available !== undefined && typeof v.available !== "boolean") return `Invalid availability for size "${size}" on "${p.name}"`;
         if (v.id !== undefined && v.id !== null && v.id !== "") {
+          if (v.source === "jsonb") {
+            names.add(size.toLowerCase());
+            continue;
+          }
           const id = Number(v.id);
           if (!Number.isSafeInteger(id) || id < 1 || variationIds.has(id)) return `Invalid size record on "${p.name}"`;
           variationIds.add(id);
@@ -1147,6 +1213,41 @@ app.put("/api/products", requireAdmin, async (req, res) => {
     broadcastCatalogueUpdate({ type: "catalogue-updated" });
     res.json({ ok: true, categories: req.body.categories.length, products: req.body.products.length });
   } catch (e) { console.error("[catalogue] Failed to save:", e.message); res.status(500).json({ error: "Could not save catalogue" }); }
+});
+
+// Product deletion is an explicit, single-record action. Catalogue publish
+// never deletes omitted IDs. Products referenced by historical orders or
+// Fast Picks are retained so snapshots and curated lists remain valid.
+app.delete("/api/admin/products/:id", requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  const confirmName = typeof req.body?.confirmName === "string" ? req.body.confirmName.trim() : "";
+  if (!Number.isSafeInteger(id) || id < 1) return res.status(400).json({ error: "Invalid product id" });
+  if (!confirmName) return res.status(400).json({ error: "Confirm the product name to delete it" });
+  const client = await db.connect();
+  try {
+    await client.query("BEGIN");
+    const product = await client.query(`SELECT id,name FROM products WHERE id=$1 FOR UPDATE`, [id]);
+    if (!product.rows[0]) { await client.query("ROLLBACK"); return res.status(404).json({ error: "Product not found" }); }
+    if (product.rows[0].name !== confirmName) { await client.query("ROLLBACK"); return res.status(409).json({ error: "Product name changed. Refresh the catalogue and try again." }); }
+    const inOrders = await client.query(
+      `SELECT 1 FROM orders o CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(o.items)='array' THEN o.items ELSE '[]'::jsonb END) item WHERE item->>'productId'=$1 LIMIT 1`,
+      [String(id)]
+    );
+    if (inOrders.rows.length) { await client.query("ROLLBACK"); return res.status(409).json({ error: "This product is referenced by an order and is protected from deletion." }); }
+    const fpTable = await client.query(`SELECT to_regclass('public.fast_picks') AS name`);
+    if (fpTable.rows[0]?.name) {
+      const picked = await client.query(`SELECT 1 FROM fast_picks WHERE product_id=$1 LIMIT 1`, [id]);
+      if (picked.rows.length) { await client.query("ROLLBACK"); return res.status(409).json({ error: "Remove this product from Fast Picks before deleting it." }); }
+    }
+    const removed = await client.query(`DELETE FROM products WHERE id=$1 RETURNING id`, [id]);
+    await client.query("COMMIT");
+    broadcastCatalogueUpdate({ type: "catalogue-updated" });
+    res.json({ ok: removed.rowCount === 1, id });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("[catalogue] Product deletion failed:", error.message);
+    res.status(500).json({ error: "Could not delete product" });
+  } finally { client.release(); }
 });
 
 const productAvailabilityClients = new Set();
@@ -1910,6 +2011,9 @@ app.post("/api/orders", requireAuth, async (req, res) => {
       if (!Number.isSafeInteger(variationId) || variationId < 1) return res.status(400).json({ error: `Choose a size for "${p.name}"` });
       variation = variations.find(v => Number(v.id) === variationId);
       if (!variation) return res.status(400).json({ error: `That size is no longer available for "${p.name}"` });
+      // JSONB is a display/price fallback only. Inventory must have an
+      // explicit authoritative product_variations row before checkout.
+      if (variation.source !== "table") return res.status(409).json({ error: `${variation.size} of ${p.name} is not yet enabled for ordering` });
       if (variation.available === false || variation.stock < qty) return res.status(409).json({ error: `${variation.size} of ${p.name} is out of stock or has insufficient stock` });
     } else if (item.variationId !== undefined && item.variationId !== null && item.variationId !== "") {
       return res.status(400).json({ error: `This product no longer has that size option` });
@@ -1928,7 +2032,7 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     }
 
     const price = variation ? variation.price : p.price;
-    lineItems.push({ productId: p.id, variationId: variation?.id || null, size: variation?.size || "", name: p.name, price, qty, brand, replacement, note });
+    lineItems.push({ productId: p.id, variationId: variation?.id || null, size: variation?.size || "", variationLabel: variation?.label || variation?.size || "", sku: variation?.sku || "", name: p.name, price, qty, brand, replacement, note });
     subtotal += price * qty;
   }
   subtotal = Math.round(subtotal * 100) / 100;
@@ -2054,9 +2158,11 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   }
 
   let unavailableProduct = null;
+  let resultPriceChanged = false;
   try {
     const result = await insertOrderIfProductsAvailable(order);
     unavailableProduct = result.unavailableProduct;
+    resultPriceChanged = !!result.priceChanged;
     if (result.couponError) {
       if (order.pointsDeducted) {
         await rewards.awardPoints({ userId:req.user.id,type:"payment_reversal",points:pointsUsed,reason:"Refund: newsletter offer validation failed",orderId:null,refId:`payment-reversal:${order.id}`,allowNegativeBalance:true }).catch(e => console.error("[rewards] CRITICAL: points refund after offer failure:", e.message));
@@ -2085,6 +2191,10 @@ app.post("/api/orders", requireAuth, async (req, res) => {
       }).catch(e => console.error("[rewards] CRITICAL: failed to refund points after unavailable product:", e.message));
     }
     return res.status(409).json({ error: `${unavailableProduct} is sold out. Remove it from your basket and place your order again.` });
+  }
+  if (resultPriceChanged) {
+    if (order.pointsDeducted) await rewards.awardPoints({ userId:req.user.id,type:"payment_reversal",points:pointsUsed,reason:"Refund: product price changed",orderId:null,refId:`payment-reversal:${order.id}`,allowNegativeBalance:true }).catch(e=>console.error("[rewards] CRITICAL: failed to refund points after price change:",e.message));
+    return res.status(409).json({ error: "A product price changed during checkout. Review your basket and try again." });
   }
   if (order.items.some(item => item.variationId)) broadcastCatalogueUpdate({ type: "variation-stock-updated" });
 

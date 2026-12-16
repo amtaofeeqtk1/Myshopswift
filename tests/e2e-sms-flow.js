@@ -40,7 +40,21 @@ Object.assign(process.env, {
 for (const k of ["SMTP_HOST", "SMTP_USER", "SMTP_PASS", "OPENAI_API_KEY", "CONTACT_INBOX_EMAIL"]) delete process.env[k];
 
 // ---------------- fakes ----------------
-const store = { confirmations: new Map(), orders: new Map(), smsRows: [], productVariations: [], notifications: new Map(), newsletterSubscribers: [], newsletterSuppressions: new Map(), newsletterConsentEvents: [], schemaEnsured: false, breakOrderReads: false, productAvailable: true, sellOutAtLock: false };
+const store = {
+  confirmations: new Map(), orders: new Map(), smsRows: [], productVariations: [],
+  notifications: new Map(), newsletterSubscribers: [], newsletterSuppressions: new Map(),
+  newsletterConsentEvents: [], schemaEnsured: false, breakOrderReads: false,
+  productAvailable: true, sellOutAtLock: false,
+  // JSONB is a read-only fallback. A separate table row is required for purchase.
+  variationProduct: {
+    id: 2, name: "Sweet Beans", category: "grocery", price: "6.99", old_price: null,
+    icon: "", tag: "", image: "", description: "", brands: [], available: true,
+    variations: [
+      { id: "101", label: "1.5kg", size: "1.5kg", price: 6.99, stock: 5, enabled: true, available: true },
+      { id: "legacy-4", label: "4kg", size: "4kg", price: 15.99, stock: 2, enabled: true, available: true }
+    ]
+  }
+};
 const USER = { id: "u1", name: "Test Customer", email: "c@example.com", password_hash: bcrypt.hashSync("password123", 4), phone: "", email_verified: true, created_at: new Date() };
 const OTHER = { id: "u2", name: "Other Person", email: "o@example.com", password_hash: "x", phone: "", email_verified: true, created_at: new Date() };
 const SESSIONS = { usertoken: USER, othertoken: OTHER };
@@ -101,23 +115,62 @@ class FakePool {
     }
     if (q.startsWith("SELECT * FROM categories")) return { rows: [{ id:"grocery", name:"grocery", icon:"", image:"" }] };
 
-    if (q === "BEGIN" || q === "COMMIT" || q === "ROLLBACK") return { rows: [] };
-    if (q.startsWith("SELECT id, name, available FROM products WHERE id = ANY")) {
-      if(store.sellOutAtLock){store.productAvailable=false;store.sellOutAtLock=false;}
-      return params[0].includes(1) ? { rows: [{id:1,name:"Rice",available:store.productAvailable}] } : { rows: [] };
+    if(q.startsWith("DELETE FROM products WHERE id != ALL")){return {rows:[]};}
+    if(q.startsWith("DELETE FROM categories WHERE id != ALL")){return {rows:[]};}
+    if(q.startsWith("INSERT INTO categories"))return {rows:[]};
+    if(q.startsWith("INSERT INTO products")){
+      const [id,name,category,price,old_price,icon,tag,image,description,brands,available,variations,hasAvailability,hasVariations]=params;
+      if(id===2)store.variationProduct={...store.variationProduct,name,category,price:String(price),old_price,icon,tag,image,description,brands:JSON.parse(brands),available,variations:hasVariations?JSON.parse(variations):store.variationProduct.variations};
+      return {rows:[]};
     }
+    if (q.startsWith("SELECT id FROM product_variations WHERE product_id=$1 ORDER BY id FOR UPDATE")) {
+      return { rows: store.productVariations.filter(v => Number(v.product_id) === Number(params[0])).map(v => ({ id: v.id })) };
+    }
+    if (q.startsWith("DELETE FROM product_variations WHERE product_id=$1 AND id != ALL")) {
+      const retained = new Set(params[1].map(Number));
+      store.productVariations = store.productVariations.filter(v => Number(v.product_id) !== Number(params[0]) || retained.has(Number(v.id)));
+      return { rows: [] };
+    }
+    if (q.startsWith("DELETE FROM product_variations WHERE product_id=$1")) {
+      store.productVariations = store.productVariations.filter(v => Number(v.product_id) !== Number(params[0]));
+      return { rows: [] };
+    }
+    if (q.startsWith("UPDATE product_variations SET size_name=$1")) {
+      const [size_name, price, stock_quantity, available, id, product_id] = params;
+      const variation = store.productVariations.find(v => Number(v.id) === Number(id) && Number(v.product_id) === Number(product_id));
+      if (variation) Object.assign(variation, { size_name, price: String(price), stock_quantity: Number(stock_quantity), available });
+      return { rows: [] };
+    }
+    if (q.startsWith("INSERT INTO product_variations")) {
+      const [product_id, size_name, price, stock_quantity, available] = params;
+      const id = Math.max(0, ...store.productVariations.map(v => Number(v.id))) + 1;
+      store.productVariations.push({ id, product_id, size_name, price: String(price), stock_quantity: Number(stock_quantity), available });
+      return { rows: [{ id }] };
+    }
+
+    if (q === "BEGIN" || q === "COMMIT" || q === "ROLLBACK") return { rows: [] };
+    if (q.startsWith("SELECT id, name, price, available FROM products WHERE id = ANY")) {
+      if(store.sellOutAtLock){store.productAvailable=false;store.sellOutAtLock=false;}
+      return {rows:params[0].flatMap(id=>id===1?[{id:1,name:"Rice",price:"10.00",available:store.productAvailable}]:id===2?[{id:2,name:store.variationProduct.name,price:store.variationProduct.price,available:store.variationProduct.available}]:[])};
+    }
+    if (q.startsWith("SELECT id, name, price, available, variations FROM products WHERE id = ANY")) {
+      if(store.sellOutAtLock){store.productAvailable=false;store.sellOutAtLock=false;}
+      return {rows:params[0].flatMap(id=>id===1?[{id:1,name:"Rice",price:"10.00",available:store.productAvailable,variations:[]}]:id===2?[{...store.variationProduct,price:store.variationProduct.price,variations:JSON.parse(JSON.stringify(store.variationProduct.variations))}]:[])};
+    }
+    if(q.startsWith("SELECT id, variations FROM products WHERE id=ANY"))return {rows:params[0].includes(2)?[{id:2,variations:JSON.parse(JSON.stringify(store.variationProduct.variations))}]:[]};
+    if(q.startsWith("UPDATE products SET variations=$1::jsonb WHERE id=$2")){if(params[1]===2)store.variationProduct.variations=JSON.parse(params[0]);return {rows:[]};}
     if (q.startsWith("UPDATE products SET available = $1 WHERE id = $2 RETURNING id, available")) {
       if(params[1]!==1)return {rows:[]};store.productAvailable=params[0];return {rows:[{id:1,available:store.productAvailable}]};
     }
     if (q.startsWith("SELECT * FROM products")) {
-      return { rows: [{ id: 1, name: "Rice", category: "grocery", price: "10.00", old_price: null, icon: "", tag: "", image: "", description: "", brands: [], available:store.productAvailable }] };
+      return { rows: [{ id: 1, name: "Rice", category: "grocery", price: "10.00", old_price: null, icon: "", tag: "", image: "", description: "", brands: [], available:store.productAvailable,variations:[] },{...store.variationProduct,variations:JSON.parse(JSON.stringify(store.variationProduct.variations))}] };
     }
     if (q.startsWith("SELECT * FROM product_variations")) return { rows: store.productVariations.map(v=>({...v})) };
-    if (q.startsWith("SELECT id,size_name,stock_quantity,available FROM product_variations WHERE id=$1")) {
+    if (q.startsWith("SELECT id,size_name,price,stock_quantity,available FROM product_variations WHERE id=$1")) {
       const v=store.productVariations.find(x=>Number(x.id)===Number(params[0])&&Number(x.product_id)===Number(params[1]));return {rows:v?[{...v}]:[]};
     }
     if (q.startsWith("UPDATE product_variations SET stock_quantity=stock_quantity-$1")) {
-      const v=store.productVariations.find(x=>Number(x.id)===Number(params[1]));if(v)v.stock_quantity=Number(v.stock_quantity)-Number(params[0]);return {rows:[]};
+      const v=store.productVariations.find(x=>Number(x.id)===Number(params[1])&&Number(x.product_id)===Number(params[2]));if(v)v.stock_quantity=Number(v.stock_quantity)-Number(params[0]);return {rows:v?[{id:v.id}]:[],rowCount:v?1:0};
     }
     if (q.startsWith("SELECT status,items FROM orders WHERE id=$1 FOR UPDATE")) {
       const o=store.orders.get(params[0]);return {rows:o?[{status:o.status,items:o.items}]:[]};
@@ -145,6 +198,8 @@ class FakePool {
       if (store.staleRead && store.staleRead.id === params[0]) { const st = store.staleRead; store.staleRead = null; return { rows: [{ ...st }] }; } // a caller that read the order before another finished
       const o = store.orders.get(params[0]); return { rows: o ? [{ ...o }] : [] };
     }
+    if (q.startsWith("SELECT id, user_id, status, items FROM orders WHERE id=$1 AND user_id=$2")) {const o=store.orders.get(params[0]);return {rows:o&&o.user_id===params[1]?[{id:o.id,user_id:o.user_id,status:o.status,items:o.items}]:[]};}
+    if (q === "SELECT id, user_id, status, items FROM orders WHERE id=$1 FOR UPDATE") {const o=store.orders.get(params[0]);return {rows:o?[{id:o.id,user_id:o.user_id,status:o.status,items:o.items}]:[]};}
     if (q.startsWith("SELECT * FROM orders WHERE user_id = $1")) return { rows: [...store.orders.values()].filter(o => o.user_id === params[0]) };
     if (q.startsWith("UPDATE orders SET status = CASE WHEN status = 'awaiting_payment' THEN $1 ELSE status END, points_deducted = (points_deducted OR $2) WHERE id = $3")) {
       // same semantics as PostgreSQL: status moves only out of awaiting_payment; the flag can only be switched on
@@ -154,6 +209,7 @@ class FakePool {
     }
     if (q.startsWith("UPDATE orders SET status='cancelled' WHERE id=$1")) { const o=store.orders.get(params[0]);if(o)o.status="cancelled";return {rows:[]}; }
     if (q.startsWith("UPDATE orders SET status = $1 WHERE id = $2")) { store.orders.get(params[1]).status = params[0]; return { rows: [] }; }
+    if (q.startsWith("UPDATE orders SET status='cancelled' WHERE id=$1")) { store.orders.get(params[0]).status = "cancelled"; return { rows: [] }; }
 
     if (q.startsWith("SELECT * FROM notifications WHERE dedupe_key")) { const n = store.notifications.get(params[0]); return { rows: n ? [n] : [] }; }
     if (q.startsWith("INSERT INTO notifications")) {
@@ -199,6 +255,7 @@ const fakeRewards = {
 
 const realStripe = require("stripe")("sk_test_fake");
 const stripeSessions = new Map(); // sessionId -> orderId
+const stripeSessionOptions = new Map();
 const paidOrders = new Set();      // orders Stripe reports as paid (used by the admin delivery check, which asks Stripe directly)
 const refundedOrders = new Set();  // orders whose payment was fully refunded in Stripe
 const stripeStats = { list: 0, retrieve: 0, intents: 0 };
@@ -207,7 +264,7 @@ function fakeStripeFactory() {
   return {
     webhooks: realStripe.webhooks,
     checkout: { sessions: {
-      create: async opts => { const id = "cs_" + crypto.randomBytes(4).toString("hex"); stripeSessions.set(id, opts.metadata.orderId); return { id, url: "https://checkout.stripe.test/" + id }; },
+      create: async opts => { const id = "cs_" + crypto.randomBytes(4).toString("hex"); stripeSessions.set(id, opts.metadata.orderId); stripeSessionOptions.set(id,opts); return { id, url: "https://checkout.stripe.test/" + id }; },
       retrieve: async id => { stripeStats.retrieve++; if (stripeOutage) throw new Error("stripe unreachable"); return { id, payment_status: "paid", payment_intent: "pi_" + stripeSessions.get(id), metadata: { orderId: stripeSessions.get(id) } }; },
       list: async () => {
         stripeStats.list++; if (stripeOutage) throw new Error("stripe unreachable");
@@ -286,6 +343,44 @@ async function step(name, fn) {
     assert.equal(store.schemaEnsured, true);
   });
 
+  await step("admin catalogue saves and serves table-backed variation labels, prices, stock, and availability",async()=>{
+    store.productVariations = [
+      { id: 201, product_id: 2, size_name: "1.5kg", price: "6.99", stock_quantity: 5, available: true },
+      { id: 202, product_id: 2, size_name: "4kg", price: "15.99", stock_quantity: 2, available: true },
+      { id: 203, product_id: 2, size_name: "Legacy pack", price: "10.00", stock_quantity: 10, available: false }
+    ];
+    const before=await http("GET","/api/products");assert.equal(before.status,200);
+    assert.deepEqual(before.json.products.find(p=>p.id===2).variations.map(v=>[v.id,v.label,v.price,v.stock,v.source,v.available]),[[201,"1.5kg",6.99,5,"table",true],[202,"4kg",15.99,2,"table",true],[203,"Legacy pack",10,10,"table",false]]);
+    const payload={categories:[{id:"grocery",name:"grocery",icon:"",image:""}],products:before.json.products.map(p=>p.id===2?{...p,variationsEdited:true,variations:p.variations.map(v=>({...v,stock:v.stock}))}:p)};
+    const saved=await http("PUT","/api/products",{...admin,body:payload});assert.equal(saved.status,200,saved.text);
+    assert.equal((await http("GET","/api/products")).json.products.find(p=>p.id===2).variations.length,3);
+    assert.deepEqual(store.productVariations.map(v=>[v.id,v.stock_quantity]),[[201,5],[202,2],[203,10]],"admin variation edits persist to the authoritative table");
+  });
+
+  await step("variation checkout ignores client prices, snapshots selected option, charges Stripe the server total, and restores stock on cancellation",async()=>{
+    const smsCallsBefore=twilio.calls.length;
+    const initial=store.productVariations.map(v=>v.stock_quantity);
+    const missing=await placeOrder({items:[{productId:2,qty:1}]});assert.equal(missing.status,400);assert.match(missing.json.error,/Choose a size/);
+    const invalid=await placeOrder({items:[{productId:2,variationId:999,qty:1}]});assert.equal(invalid.status,400);
+    const tableRows=store.productVariations;store.productVariations=[];
+    const fallback=(await http("GET","/api/products")).json.products.find(p=>p.id===2).variations;
+    assert.deepEqual(fallback.map(v=>[v.id,v.source,v.label,v.price]),[["101","jsonb","1.5kg",6.99],["legacy-4","jsonb","4kg",15.99]],"JSONB variations remain readable when no table rows exist");
+    const jsonbOnly=await placeOrder({items:[{productId:2,variationId:101,qty:1}]});assert.equal(jsonbOnly.status,409,"JSONB-only variation is displayable but not purchasable");
+    store.productVariations=tableRows;
+    const over=await placeOrder({items:[{productId:2,variationId:202,qty:3}]});assert.equal(over.status,409);
+    const response=await placeOrder({items:[{productId:2,variationId:201,qty:1,price:0.01,sku:"FORGED"},{productId:2,variationId:202,qty:1,price:0.01,variationLabel:"Forged"}]});
+    assert.equal(response.status,201,response.text);
+    await sleep(100);
+    assert.equal(twilio.calls.length,smsCallsBefore+(VARIANT==="badsid"?0:1),"variation orders use the existing notification configuration");
+    const order=response.json.order;assert.equal(order.subtotal,22.98);assert.deepEqual(order.items.map(i=>[i.variationId,i.variationLabel,i.sku,i.price]),[[201,"1.5kg","",6.99],[202,"4kg","",15.99]]);
+    const sessionId=[...stripeSessions.entries()].find(([,id])=>id===order.id)[0],stripe=stripeSessionOptions.get(sessionId);
+    assert.deepEqual(stripe.line_items.slice(0,2).map(item=>[item.price_data.unit_amount,item.quantity,item.price_data.product_data.name]),[[699,1,"Sweet Beans — 1.5kg"],[1599,1,"Sweet Beans — 4kg"]]);
+    const chargeCents=stripe.line_items.reduce((n,item)=>n+item.price_data.unit_amount*item.quantity,0);assert.equal(chargeCents,Math.round(order.amountDue*100));
+    assert.deepEqual(store.productVariations.map(v=>v.stock_quantity),[initial[0]-1,initial[1]-1,initial[2]]);
+    const cancelled=await http("PUT",`/api/orders/${order.id}/status`,{...admin,body:{status:"cancelled"}});assert.equal(cancelled.status,200,cancelled.text);
+    assert.deepEqual(store.productVariations.map(v=>v.stock_quantity),initial);
+  });
+
   if (VARIANT === "badsid") {
     await step("malformed Messaging Service SID: SMS switches itself off with a clear reason; orders still succeed; nothing sent to Twilio", async () => {
       assert.ok(serverLogs.some(l => l.includes("SMS is OFF because of a configuration problem")));
@@ -317,12 +412,13 @@ async function step(name, fn) {
 
   let order1;
   await step("card order: created as awaiting payment and 'order received' SMS goes to the checkout number", async () => {
+    const smsCallsBefore=twilio.calls.length;
     const r = await placeOrder();
     assert.equal(r.status, 201);
     order1 = r.json.order;
     await sleep(100);
-    assert.equal(twilio.calls.length, 1);
-    const c = twilio.calls[0];
+    assert.equal(twilio.calls.length, smsCallsBefore + 1);
+    const c = twilio.calls[twilio.calls.length - 1];
     assert.equal(c.params.get("To"), "+447739320205");
     if (VARIANT === "service") {
       assert.equal(c.params.get("MessagingServiceSid"), SERVICE_SID);

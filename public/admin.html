@@ -1308,6 +1308,7 @@
   // ---------- Product modal ----------
   const productModal = document.getElementById("productModalOverlay");
   let editingProductVariations = [];
+  let productVariationsEdited = false;
   const variationToggle = document.getElementById("pHasVariations");
   const variationEditor = document.getElementById("pVariationEditor");
   const variationRows = document.getElementById("pVariationRows");
@@ -1319,18 +1320,19 @@
       const row=document.createElement("div");
       row.className="product-variation-row";row.style.cssText="display:grid;gap:6px;align-items:end";
       row.innerHTML=`<label class="field" style="margin:0">Size<input data-size type="text" maxlength="80" placeholder="e.g. 1.5kg" value="${escapeHtml(v.size||"")}"></label><label class="field" style="margin:0">Price (£)<input data-price type="number" min="0" step="0.01" value="${Number(v.price)||0}"></label><label class="field" style="margin:0">Stock<input data-stock type="number" min="0" step="1" value="${Number(v.stock)||0}"></label><label class="field" style="margin:0">Status<select data-available><option value="yes" ${v.available===false?"":"selected"}>Available</option><option value="no" ${v.available===false?"selected":""}>Unavailable</option></select></label><button class="btn btn-outline btn-sm" type="button" aria-label="Delete size">Delete</button>`;
-      row.querySelector("[data-size]").addEventListener("input",e=>v.size=e.target.value);
-      row.querySelector("[data-price]").addEventListener("input",e=>v.price=e.target.value===""?NaN:Number(e.target.value));
-      row.querySelector("[data-stock]").addEventListener("input",e=>v.stock=e.target.value===""?NaN:Number(e.target.value));
-      row.querySelector("[data-available]").addEventListener("change",e=>v.available=e.target.value==="yes");
-      row.querySelector("button").addEventListener("click",()=>{editingProductVariations.items.splice(index,1);renderProductVariations();});
+      row.querySelector("[data-size]").addEventListener("input",e=>{v.size=e.target.value;productVariationsEdited=true;});
+      row.querySelector("[data-price]").addEventListener("input",e=>{v.price=e.target.value===""?NaN:Number(e.target.value);productVariationsEdited=true;});
+      row.querySelector("[data-stock]").addEventListener("input",e=>{v.stock=e.target.value===""?NaN:Number(e.target.value);productVariationsEdited=true;});
+      row.querySelector("[data-available]").addEventListener("change",e=>{v.available=e.target.value==="yes";productVariationsEdited=true;});
+      row.querySelector("button").addEventListener("click",()=>{editingProductVariations.items.splice(index,1);productVariationsEdited=true;renderProductVariations();});
       variationRows.appendChild(row);
     });
   }
-  variationToggle.addEventListener("change",()=>{editingProductVariations.enabled=variationToggle.checked;renderProductVariations();});
-  document.getElementById("addVariationBtn").addEventListener("click",()=>{editingProductVariations.items.push({size:"",price:0,stock:0,available:true});renderProductVariations();});
+  variationToggle.addEventListener("change",()=>{editingProductVariations.enabled=variationToggle.checked;productVariationsEdited=true;renderProductVariations();});
+  document.getElementById("addVariationBtn").addEventListener("click",()=>{editingProductVariations.items.push({size:"",price:0,stock:0,available:true});productVariationsEdited=true;renderProductVariations();});
   function openProductModal(id){
     editingProductId = id || null;
+    productVariationsEdited = false;
     populateCategorySelect();
     if(id){
       const p = PRODUCTS.find(x=>x.id===id);
@@ -1389,25 +1391,31 @@
 
     if(editingProductId){
       const p = PRODUCTS.find(x=>x.id===editingProductId);
-      Object.assign(p, { name, cat, icon, image, price:cataloguePrice, old, tag, description, brands, available, variations });
+      Object.assign(p, { name, cat, icon, image, price:cataloguePrice, old, tag, description, brands, available });
+      if(productVariationsEdited){ p.variations=variations; p.variationsEdited=true; }
       if(!image) delete p.image;
       if(!description) delete p.description;
     } else {
-      PRODUCTS.push({ id: nextProductId++, name, cat, icon, image, price:cataloguePrice, old, tag, description, brands, available, variations });
+      PRODUCTS.push({ id: nextProductId++, name, cat, icon, image, price:cataloguePrice, old, tag, description, brands, available, variations, variationsEdited:productVariationsEdited });
     }
     productModal.classList.remove("active");
     renderProducts();
     renderCategories();
     showToast("Product saved to working copy");
   });
-  function deleteProduct(id){
+  async function deleteProduct(id){
     const p = PRODUCTS.find(x=>x.id===id);
     if(!p) return;
-    if(!confirm(`Delete "${p.name}"?`)) return;
+    if(!confirm(`Permanently delete "${p.name}"? Products used in customer orders cannot be deleted.`)) return;
+    try{
+      const response=await fetch(`/api/admin/products/${encodeURIComponent(id)}`,{method:"DELETE",headers:{"Content-Type":"application/json"},body:JSON.stringify({confirmName:p.name})});
+      const result=await response.json();
+      if(!response.ok)throw new Error(result.error||"Could not delete product");
+    }catch(error){showToast(error.message||"Could not delete product");return;}
     PRODUCTS = PRODUCTS.filter(x=>x.id!==id);
     renderProducts();
     renderCategories();
-    showToast("Product deleted from working copy");
+    showToast("Product deleted");
   }
 
   // ---------- Category modal ----------

@@ -18,8 +18,8 @@ test('Clubcard screen reads the shared backend and never invents card data',()=>
 test('Home screen shows the shared Fast Picks feed (no hard-coded ids), refreshes on a timer and when the app returns to the foreground',()=>{
   const app=fs.readFileSync(path.resolve(__dirname,'../App.tsx'),'utf8');
   assert.doesNotMatch(app,/\[1,27,8,17,28,13,9,32\]/);
-  assert.match(app,/api\('\/api\/fast-picks'\)/);assert.match(app,/TODAY’S FAST PICKS/);
-  assert.match(app,/setInterval\(loadPicks,60000\)/);assert.match(app,/AppState\.addEventListener\('change'/);
+  assert.match(app,/api\('\/api\/fast-picks',\{cache:'no-store'\}\)/);assert.match(app,/TODAY’S FAST PICKS/);
+  assert.match(app,/setInterval\(\(\)=>\{loadPicks\(\);loadFlyers\(\)\},60000\)/);assert.match(app,/AppState\.addEventListener\('change'/);
   assert.match(app,/fastPicks\.length>0&&/,'section hidden when nothing is live');
   assert.match(app,/available:k\.available/,'availability comes from the server');
 });

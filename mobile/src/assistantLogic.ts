@@ -14,7 +14,7 @@ export const CHIPS = ["What's good for breakfast?", 'Snacks for a party of 10', 
 export type Card = { id: number; name: string; category: string; price: number; oldPrice: number | null; image: string; tag: string; available: boolean; description: string; brands: string[] };
 export type CartAction = { productId: number; name: string; quantity: number; brand: string };
 export type HistoryEntry = { role: 'user' | 'assistant'; content: string; productIds?: number[] };
-export type CartLine = { productId: number | string; qty: number; brand?: string; replacement?: string; note?: string };
+export type CartLine = { productId: number | string; qty: number; brand?: string; replacement?: string; note?: string; variationId?: number | string | null; size?: string };
 
 export const cleanInput = (text: string): string => String(text || '').trim().slice(0, MAX_INPUT);
 export const payloadFor = (history: HistoryEntry[]) => ({ messages: history.slice(-MAX_HISTORY) });
@@ -51,6 +51,7 @@ export function addLineToCart(
   const p = products.find(x => String(x.id) === String(productId));
   if (!p) return { ok: false, error: 'That product is no longer available. Please refresh the catalogue.' };
   if (p.available === false) return { ok: false, error: `${p.name} is sold out. Please choose another product.` };
+  if (Array.isArray(p.variations) && p.variations.length) return { ok: false, error: `Please choose a size for ${p.name} before adding it to your basket.` };
   const q = Number(qty);
   if (!Number.isInteger(q) || q < 1 || q > MAX_QTY) return { ok: false, error: `Please choose a quantity from 1 to ${MAX_QTY}.` };
   const brands: string[] = Array.isArray(p.brands) ? p.brands.map((b: any) => String(b).trim()).filter(Boolean) : [];
