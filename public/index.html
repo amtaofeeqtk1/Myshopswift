@@ -1166,6 +1166,9 @@
 <script src="assets/clubcard.js"></script>
 <script>
 (function(){
+  const CustomQuantity=window.MSSCustomQuantity;
+  if(!CustomQuantity)throw new Error("Custom quantity storefront module failed to load");
+  let activeCatalogFilter=null, activeCatalogSearch=null;
   // ---------- Data ----------
   let CATEGORIES = [
     { id:"meat-seafood", name:"Meat & Seafood", icon:"", image:"assets/categories/Seafood .jpeg" },
@@ -1395,7 +1398,6 @@
   // ---------- Render: all products (filterable) ----------
   const allGrid = document.getElementById("allGrid");
   const catalogueTitle = document.getElementById("catalogueTitle");
-  let activeCatalogFilter=null, activeCatalogSearch=null;
   function renderAll(filterCat, searchTerm){
     activeCatalogFilter=filterCat||null;activeCatalogSearch=searchTerm||null;
     allGrid.innerHTML = "";
