@@ -177,7 +177,7 @@
   .img-up-dz.img-up-over{border-color:var(--ochre);background:var(--paper-2);}
   .img-up-drop{font-size:12px;color:#666;margin-top:8px;}
   @media (max-width:720px){.img-up-drop{display:none;}}
-  @media (max-width:600px){.product-variation-row{grid-template-columns:1fr 1fr;}.product-variation-row button{grid-column:1/-1;}}
+  @media (max-width:600px){.product-variation-row{grid-template-columns:1fr 1fr;}.product-variation-row button{grid-column:1/-1;}#pCustomQuantityEditor .field-row{flex-direction:column;}}
   /* display:flex/block above would otherwise override the [hidden] attribute */
   .img-up [hidden],.img-up-progress[hidden]{display:none !important;}
 
@@ -661,6 +661,37 @@
           <button class="btn btn-outline btn-sm" type="button" id="addVariationBtn">+ Add size</button>
         </div>
       </fieldset>
+      <fieldset class="field" style="border:1px solid var(--line);padding:14px;border-radius:8px;">
+        <legend style="padding:0 6px;font-weight:700;">Custom Quantity Purchasing</legend>
+        <label style="display:flex;align-items:center;gap:8px;margin-bottom:10px;"><input type="checkbox" id="pHasCustomQuantity"> Allow customers to choose a fractional quantity</label>
+        <div id="pCustomQuantityEditor">
+          <div class="hint">Set the unit price, available stock, minimum order and increment. Turning this off keeps these settings and remaining stock.</div>
+          <div class="field-row" style="margin-top:10px;">
+            <label class="field" style="margin:0">Measurement unit
+              <select id="pCustomUnit" aria-label="Custom quantity measurement unit">
+                <option value="">Choose a unit</option><option value="kg">kg</option><option value="g">g</option>
+                <option value="litre">litre</option><option value="ml">ml</option><option value="metre">metre</option>
+                <option value="cm">cm</option><option value="lb">lb</option><option value="oz">oz</option>
+              </select>
+            </label>
+            <label class="field" style="margin:0">Price per unit (£)
+              <input type="number" id="pCustomUnitPrice" min="0.01" max="99999999.99" step="0.01" inputmode="decimal" placeholder="e.g. 2.50">
+            </label>
+          </div>
+          <div class="field-row" style="margin-top:10px;">
+            <label class="field" style="margin:0">Available stock
+              <input type="number" id="pCustomStock" min="0" max="999999999.999" step="0.001" inputmode="decimal" placeholder="e.g. 12.500">
+            </label>
+            <label class="field" style="margin:0">Minimum quantity
+              <input type="number" id="pCustomMinimum" min="0.001" max="999999999.999" step="0.001" inputmode="decimal" placeholder="e.g. 0.250">
+            </label>
+            <label class="field" style="margin:0">Quantity increment
+              <input type="number" id="pCustomStep" min="0.001" max="999999999.999" step="0.001" inputmode="decimal" placeholder="e.g. 0.125">
+            </label>
+          </div>
+          <div class="hint" style="margin-top:8px;">Quantities support up to three decimal places. The minimum and increment must be greater than zero.</div>
+        </div>
+      </fieldset>
       <div class="field">
         <label>Badge tag (optional)</label>
         <select id="pTag">
@@ -739,6 +770,7 @@
 
 <script src="assets/cdn-image.js"></script>
 <script src="assets/image-upload.js"></script>
+<script src="assets/custom-quantity-admin.js"></script>
 <script src="assets/qr.js"></script>
 <script src="assets/clubcard-admin.js"></script>
 <script src="assets/fastpicks-admin.js"></script>
@@ -1065,6 +1097,7 @@
       if(!res.ok){
         showToast(data.error || "Publish failed");
       } else {
+        PRODUCTS.forEach(product=>{ delete product.customQuantityEdited; });
         setStatus("Live — " + data.products + " products, " + data.categories + " categories (last published just now)");
         showToast("Published — the live site is updated");
       }
@@ -1309,6 +1342,32 @@
   const productModal = document.getElementById("productModalOverlay");
   let editingProductVariations = [];
   let productVariationsEdited = false;
+  let editingProductCustomQuantity = null;
+  const customQuantityAdmin=MSSCustomQuantityAdmin;
+  function showCustomQuantityConfig(config){
+    const unit=document.getElementById("pCustomUnit");
+    unit.querySelectorAll("option[data-existing-unit]").forEach(option=>option.remove());
+    const saved=config&&typeof config.unit==="string"?config.unit:"";
+    if(saved&&!customQuantityAdmin.UNITS.includes(saved)){
+      const option=document.createElement("option");option.value=saved;option.textContent=`${saved} (existing)`;option.dataset.existingUnit="true";unit.appendChild(option);
+    }
+    document.getElementById("pHasCustomQuantity").checked=!!(config&&config.enabled===true);
+    unit.value=saved;
+    document.getElementById("pCustomUnitPrice").value=config&&config.unitPrice!==undefined?config.unitPrice:"";
+    document.getElementById("pCustomStock").value=config&&config.stockQuantity!==undefined?config.stockQuantity:"";
+    document.getElementById("pCustomMinimum").value=config&&config.minQuantity!==undefined?config.minQuantity:"";
+    document.getElementById("pCustomStep").value=config&&config.stepQuantity!==undefined?config.stepQuantity:"";
+  }
+  function readCustomQuantityForm(){
+    const enabled=document.getElementById("pHasCustomQuantity").checked;
+    const unit=document.getElementById("pCustomUnit").value;
+    const priceText=document.getElementById("pCustomUnitPrice").value.trim();
+    const stockText=document.getElementById("pCustomStock").value.trim();
+    const minimumText=document.getElementById("pCustomMinimum").value.trim();
+    const stepText=document.getElementById("pCustomStep").value.trim();
+    if(!enabled&&!unit&&!priceText&&!stockText&&!minimumText&&!stepText)return null;
+    return {enabled,unit,unitPrice:Number(priceText),stockQuantity:Number(stockText),minQuantity:Number(minimumText),stepQuantity:Number(stepText),_raw:{priceText,stockText,minimumText,stepText}};
+  }
   const variationToggle = document.getElementById("pHasVariations");
   const variationEditor = document.getElementById("pVariationEditor");
   const variationRows = document.getElementById("pVariationRows");
@@ -1333,6 +1392,7 @@
   function openProductModal(id){
     editingProductId = id || null;
     productVariationsEdited = false;
+    editingProductCustomQuantity = null;
     populateCategorySelect();
     if(id){
       const p = PRODUCTS.find(x=>x.id===id);
@@ -1348,6 +1408,7 @@
       document.getElementById("pAvailability").value = p.available===false ? "sold_out" : "available";
       editingProductBrands = Array.isArray(p.brands) ? p.brands.map(b=>String(b).trim()).filter(Boolean) : [];
       editingProductVariations = {enabled:Array.isArray(p.variations)&&p.variations.length>0,items:(p.variations||[]).map(v=>({...v}))};
+      editingProductCustomQuantity = p.customQuantity ? JSON.parse(JSON.stringify(p.customQuantity)) : null;
     } else {
       document.getElementById("productModalTitle").textContent = "Add product";
       document.getElementById("pName").value = "";
@@ -1361,6 +1422,7 @@
       editingProductBrands = [];
       editingProductVariations = {enabled:false,items:[]};
     }
+    showCustomQuantityConfig(editingProductCustomQuantity);
     renderProductVariations();
     renderProductBrandTags();
     document.getElementById("pBrandInput").value = "";
@@ -1381,6 +1443,8 @@
     const available = document.getElementById("pAvailability").value !== "sold_out";
     const brands = [...editingProductBrands];
     const variations = editingProductVariations.enabled ? editingProductVariations.items.map(v=>({...v,size:String(v.size||"").trim(),price:Number(v.price),stock:Number(v.stock)})) : [];
+    const customQuantity = readCustomQuantityForm();
+    const customQuantityEdited = customQuantityAdmin.fingerprint(customQuantity) !== customQuantityAdmin.fingerprint(editingProductCustomQuantity);
     const cataloguePrice=variations.length?Math.min(...variations.map(v=>v.price)):price;
 
     if(!name){ showToast("Give the product a name"); return; }
@@ -1388,15 +1452,22 @@
     if(isNaN(price) || price < 0){ showToast("Enter a valid price"); return; }
     if(editingProductVariations.enabled && (!variations.length || variations.some(v=>!v.size||!Number.isFinite(v.price)||v.price<0||Math.round(v.price*100)!==v.price*100||!Number.isSafeInteger(v.stock)||v.stock<0))){ showToast("Add a name, price to the nearest penny, and whole-number stock for every size"); return; }
     if(editingProductVariations.enabled && new Set(variations.map(v=>v.size.toLowerCase())).size!==variations.length){ showToast("Each size needs a unique name"); return; }
+    if(customQuantityEdited){
+      const customError=customQuantityAdmin.validate(customQuantity);
+      if(customError){showToast(customError);return;}
+    }
 
     if(editingProductId){
       const p = PRODUCTS.find(x=>x.id===editingProductId);
       Object.assign(p, { name, cat, icon, image, price:cataloguePrice, old, tag, description, brands, available });
       if(productVariationsEdited){ p.variations=variations; p.variationsEdited=true; }
+      if(customQuantityEdited){ Object.assign(p,customQuantityAdmin.applyEdited(p,customQuantity,true)); }
       if(!image) delete p.image;
       if(!description) delete p.description;
     } else {
-      PRODUCTS.push({ id: nextProductId++, name, cat, icon, image, price:cataloguePrice, old, tag, description, brands, available, variations, variationsEdited:productVariationsEdited });
+      let product={ id: nextProductId++, name, cat, icon, image, price:cataloguePrice, old, tag, description, brands, available, variations, variationsEdited:productVariationsEdited };
+      product=customQuantityAdmin.applyEdited(product,customQuantity,customQuantityEdited);
+      PRODUCTS.push(product);
     }
     productModal.classList.remove("active");
     renderProducts();

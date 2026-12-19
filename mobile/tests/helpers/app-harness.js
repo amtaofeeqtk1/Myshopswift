@@ -37,8 +37,8 @@ const PRODUCTS = [
 ];
 const CATEGORIES = [{ id: 1, name: 'Grains', image: '' }, { id: 2, name: 'Gadgets', image: '' }, { id: 3, name: 'Oils', image: '' }];
 
-function createEnv({ user = false } = {}) {
-  const env = { calls: [], toasts: [], alerts: [], hardwareHandlers: [], linkHandlers: [], dirty: false, catalogueRequest: null };
+function createEnv({ user = false, products = PRODUCTS, storage = new Map() } = {}) {
+  const env = { calls: [], toasts: [], alerts: [], hardwareHandlers: [], linkHandlers: [], dirty: false, catalogueRequest: null, storage, orderPayload: null };
 
   // ---------- stubs ----------
   const host = name => name;
@@ -54,7 +54,7 @@ function createEnv({ user = false } = {}) {
     Animated: { Value: class { constructor(v) { this.v = v; } interpolate() { return 0; } }, View: 'Animated.View', timing: () => ({ start() {} }), loop: () => ({ start() {}, stop() {} }) }
   };
   const fixtures = path => {
-    if (path === '/api/products') return { products: PRODUCTS, categories: CATEGORIES };
+    if (path === '/api/products') return { products, categories: CATEGORIES };
     if (path === '/api/fast-picks') return { picks: [{ productId: 1, name: 'Local Rice, 5kg', price: 12.5, category: 'Grains', image: '', available: true }] };
     if (path === '/api/auth/me') return { user: user ? { id: 'u1', name: 'Ada', email: 'a@b.c', emailVerified: true } : null };
     if (path === '/api/orders/mine') return { orders: [] };
@@ -78,12 +78,13 @@ function createEnv({ user = false } = {}) {
     }
     throw new Error('stub: no apiRaw fixture for ' + p);
   };
-  const apiStub = { apiRaw, api: async p => { env.calls.push(p); if (p === '/api/products' && env.catalogueRequest) return env.catalogueRequest(); return fixtures(p); }, imageUrl: p => p || '', saveSession: async () => {}, clearSession: async () => {} };
+  const apiStub = { apiRaw, api: async (p,opts={}) => { env.calls.push(p); if (p === '/api/products' && env.catalogueRequest) return env.catalogueRequest(); if(p==='/api/orders'){env.orderPayload=JSON.parse(opts.body||'{}');return {order:{id:'order-123'}}} return fixtures(p); }, imageUrl: p => p || '', saveSession: async () => {}, clearSession: async () => {} };
   const stubs = {
     'react-native': RN,
     'expo-linking': { getInitialURL: async () => null, addEventListener: (n, cb) => { env.linkHandlers.push(cb); return { remove() {} }; } },
     'expo-web-browser': { openAuthSessionAsync: async () => ({ type: 'cancel' }) },
     'expo-constants': { __esModule: true, default: { expoConfig: { extra: { whatsappSupportNumber: '447739320205' } } } },
+    'expo-secure-store': {getItemAsync:async key=>env.storage.has(key)?env.storage.get(key):null,setItemAsync:async(key,value)=>{env.storage.set(key,value)},deleteItemAsync:async key=>{env.storage.delete(key)}},
     '@expo/vector-icons': { Ionicons: 'Ionicons' }
   };
 
@@ -165,7 +166,7 @@ function createEnv({ user = false } = {}) {
   env.inputValue = placeholder => env.find(n => n.type === 'TextInput' && n.props.placeholder === placeholder).props.value;
   // The visible screen is identified by its distinctive heading/body text.
   env.screen = () => {
-    const marks = [['Swift Assistant', 'Assistant'], ['Shop the catalogue', 'Shop'], ['Delivery & payment', 'Checkout'], ['Your basket', 'Basket'], ['Your orders', 'Orders'], ['Swift Rewards', 'Rewards'], ['Add to basket', 'Product'], ['Your account', 'Account'], ['YOUR FAVOURITE NEIGHBOURHOOD MARKET', 'Home']];
+    const marks = [['Swift Assistant', 'Assistant'], ['Shop the catalogue', 'Shop'], ['Delivery & payment', 'Checkout'], ['Your basket', 'Basket'], ['Your orders', 'Orders'], ['Swift Rewards', 'Rewards'], ['Add to basket', 'Product'], ['Update basket item', 'Product'], ['Your account', 'Account'], ['YOUR FAVOURITE NEIGHBOURHOOD MARKET', 'Home']];
     for (const [t, name] of marks) if (env.hasText(t)) return name;
     if (env.find(n => n.type === 'ClubcardScreen')) return 'Clubcard';
     if (env.hasText('Forgot password?') || env.hasText('Sign in')) return 'Account';

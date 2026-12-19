@@ -6,7 +6,8 @@ const returned=url=>{const p=new URL(url);return{orderId:p.searchParams.get('ord
 const methods=['card','points'];
 const fs=require('node:fs');const server=fs.readFileSync('../server.js','utf8');
 const ts=require('typescript');const Module=require('node:module');const path=require('node:path');
-const logicPath=path.resolve(__dirname,'../src/logic.ts');const logicModule=new Module(logicPath,module);logicModule.filename=logicPath;logicModule.paths=module.paths;logicModule._compile(ts.transpileModule(fs.readFileSync(logicPath,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,logicPath);const {toUkE164,ukNationalPhone,variationAvailable,cartLineUnitPrice,productPriceLabel,productDiscount,discountPercent,basketSubtotal}=logicModule.exports;
+require.extensions['.ts']=(m,file)=>m._compile(ts.transpileModule(fs.readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,file);
+const logicPath=path.resolve(__dirname,'../src/logic.ts');const logicModule=new Module(logicPath,module);logicModule.filename=logicPath;logicModule.paths=module.paths;logicModule._compile(ts.transpileModule(fs.readFileSync(logicPath,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2020}}).outputText,logicPath);const {toUkE164,ukNationalPhone,variationAvailable,cartLineUnitPrice,productPriceLabel,productDiscount,discountPercent,basketSubtotal,productSoldOut}=logicModule.exports;
 test('basket total uses live catalogue prices and editable quantities',()=>assert.equal(subtotal([{productId:1,qty:2}],[{id:1,price:4.25}]),8.5));
 test('points reduce card amount and fully cover eligible orders',()=>{assert.equal(after(20,500,100),15);assert.equal(after(4,500,100),0)});
 test('mobile checkout offers card before points and API rejects COD',()=>{assert.deepEqual(methods,['card','points']);assert.equal(methods.includes('cod'),false);assert.match(server,/const PAYMENT_METHODS = new Set\(\["card",\s*"points"\]\)/);assert.match(server,/if \(!PAYMENT_METHODS\.has\(paymentMethod\)\) return res\.status\(400\)/)});
@@ -19,6 +20,11 @@ test('variation selection changes the mobile basket price and same product optio
   assert.equal(variationAvailable(product.variations[0],2),true);assert.equal(variationAvailable(product.variations[0],4),false);
   assert.equal(cartLineUnitPrice(small,product),6.99);assert.equal(cartLineUnitPrice(large,product),15.99);
   assert.equal(basketSubtotal([small,large],[product]),29.97);assert.equal(productPriceLabel(product),'£6.99 – £15.99');
+});
+test('unsupported legacy custom units cannot appear purchasable while ordinary products remain available',()=>{
+  assert.equal(productSoldOut({id:1,available:true,customQuantity:{enabled:true,unit:'KG'}}),true);
+  assert.equal(productSoldOut({id:2,available:true,price:3,customQuantity:null}),false);
+  assert.equal(productSoldOut({id:3,available:true,variations:[{id:7,source:'table',stock:2,available:true}],customQuantity:{enabled:true,unit:'KG'}}),false,'a valid fixed variation remains purchasable');
 });
 test('discount percentage follows was-price rules and variation pricing stays unchanged',()=>{
   assert.equal(discountPercent(4.99,3.69),26);assert.equal(discountPercent(10,8.3),17);assert.equal(discountPercent(10,7),30);

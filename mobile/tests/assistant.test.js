@@ -23,6 +23,7 @@ const PRODUCTS=[{id:1,name:'Rice',price:5,available:true,brands:[]},{id:2,name:'
 test('adding to the basket applies the same checks as the website and never trusts a price',()=>{
   const cart=[];
   assert.match(L.addLineToCart(cart,PRODUCTS,{productId:99,qty:1}).error,/no longer available/);
+  assert.match(L.addLineToCart(cart,[{id:7,name:'Loose beans',price:2,available:true,customQuantity:{enabled:true}}],{productId:7,qty:1}).error,/select a custom quantity/);
   assert.match(L.addLineToCart(cart,PRODUCTS,{productId:3,qty:1}).error,/sold out/);
   for(const q of [0,51,1.5,-2,NaN,'abc'])assert.match(L.addLineToCart(cart,PRODUCTS,{productId:1,qty:q}).error,/quantity from 1 to 50/,String(q));
   assert.match(L.addLineToCart(cart,PRODUCTS,{productId:2,qty:1}).error,/select a brand/);

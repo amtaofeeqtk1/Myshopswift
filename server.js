@@ -21,6 +21,7 @@ const smsLib = require("./sms");
 const { normaliseUkCheckoutPhone } = require("./uk-phone");
 const { createNewsletter } = require("./newsletter");
 const { Pool } = require("pg");
+const CustomQuantity = require("./custom-quantity");
 
 const db = new Pool({
  connectionString: process.env.DATABASE_URL,
@@ -708,13 +709,39 @@ async function insertOrderIfProductsAvailable(order) {
       [ids]
     );
     const byId = new Map(result.rows.map(row => [Number(row.id), row]));
+    const customItems = order.items.filter(item => item.customQuantity === true);
+    const customRows = new Map();
+    for (const productId of [...new Set(customItems.map(item => Number(item.productId)))].sort((a,b)=>a-b)) {
+      const locked = await client.query(`SELECT product_id,enabled,unit,unit_price,stock_quantity,min_quantity,step_quantity FROM product_custom_quantities WHERE product_id=$1 FOR UPDATE`, [productId]);
+      if (locked.rows[0]) customRows.set(productId, locked.rows[0]);
+    }
+    const customTotals = new Map();
     for (const item of order.items) {
       const product = byId.get(Number(item.productId));
       if (!product || product.available === false) {
         await client.query("ROLLBACK");
         return { unavailableProduct: product ? product.name : item.name };
       }
-      if (item.variationId) {
+      if (item.customQuantity === true) {
+        const configRow = customRows.get(Number(item.productId));
+        const config = configRow && {
+          enabled: configRow.enabled === true, unit: configRow.unit, unitPrice: configRow.unit_price,
+          stockQuantity: configRow.stock_quantity, minQuantity: configRow.min_quantity, stepQuantity: configRow.step_quantity
+        };
+        const checked = CustomQuantity.validateCustomQuantity(config, { qty: item.qty, unit: item.customUnit });
+        if (!checked.ok || checked.quantity !== item.qty || checked.unitPricePence !== CustomQuantity.parsePence(item.unitPrice)) {
+          await client.query("ROLLBACK");
+          return checked.reason === "insufficient_stock" ? { unavailableProduct: product.name } : { priceChanged: item.name };
+        }
+        const prior = customTotals.get(Number(item.productId)) || 0;
+        const total = prior + checked.quantityScaled;
+        const stock = CustomQuantity.parseQuantity(config.stockQuantity);
+        if (!Number.isSafeInteger(total) || total > stock) {
+          await client.query("ROLLBACK");
+          return { unavailableProduct: product.name };
+        }
+        customTotals.set(Number(item.productId), total);
+      } else if (item.variationId) {
         const variationResult = await client.query(
           `SELECT id,size_name,price,stock_quantity,available FROM product_variations WHERE id=$1 AND product_id=$2 FOR UPDATE`,
           [item.variationId, item.productId]
@@ -739,6 +766,14 @@ async function insertOrderIfProductsAvailable(order) {
       } else if (Number(product.price) !== Number(item.price)) {
         await client.query("ROLLBACK");
         return { priceChanged: item.name };
+      }
+    }
+    for (const [productId, quantityScaled] of customTotals) {
+      const quantity = CustomQuantity.formatQuantity(quantityScaled);
+      const deduction = await client.query(`UPDATE product_custom_quantities SET stock_quantity=stock_quantity-$1::numeric,updated_at=NOW() WHERE product_id=$2 AND enabled=TRUE AND stock_quantity >= $1::numeric RETURNING product_id`, [quantity, productId]);
+      if (!deduction.rowCount) {
+        await client.query("ROLLBACK");
+        return { unavailableProduct: byId.get(productId)?.name || "Custom quantity item" };
       }
     }
     await insertOrder(order, client);
@@ -896,12 +931,21 @@ async function cancelOrderAndRestockVariations(id) {
   try {
     await client.query("BEGIN");
     let variationsRestocked = false;
+    let customQuantityRestocked = false;
     const result = await client.query(`SELECT status,items FROM orders WHERE id=$1 FOR UPDATE`, [id]);
     if (!result.rows.length) { await client.query("ROLLBACK"); return false; }
     if (result.rows[0].status !== "cancelled") {
       const items = Array.isArray(result.rows[0].items) ? result.rows[0].items : [];
       await client.query(`UPDATE orders SET status='cancelled' WHERE id=$1`, [id]);
       for (const item of items) {
+        if (item.customQuantity === true) {
+          const quantity = CustomQuantity.parseQuantity(item.qty);
+          if (quantity === null || quantity <= 0) throw new Error(`Invalid custom quantity snapshot for order ${id}`);
+          const restored = await client.query(`UPDATE product_custom_quantities SET stock_quantity=stock_quantity+$1::numeric,updated_at=NOW() WHERE product_id=$2 RETURNING product_id`, [CustomQuantity.formatQuantity(quantity), item.productId]);
+          if (!restored.rowCount) throw new Error(`Custom quantity inventory is missing for product ${item.productId}`);
+          customQuantityRestocked = true;
+          continue;
+        }
         if (!item.variationId) continue;
         variationsRestocked = true;
         await client.query(
@@ -912,6 +956,7 @@ async function cancelOrderAndRestockVariations(id) {
     }
     await client.query("COMMIT");
     if (variationsRestocked) broadcastCatalogueUpdate({ type: "variation-stock-updated" });
+    if (customQuantityRestocked) broadcastCatalogueUpdate({ type: "custom-quantity-stock-updated" });
     return true;
   } catch (error) {
     await client.query("ROLLBACK").catch(()=>{});
@@ -981,6 +1026,21 @@ function rowToVariation(row) {
   };
 }
 
+function rowToCustomQuantity(row) {
+  if (!row) return null;
+  return {
+    enabled: row.enabled === true,
+    unit: row.unit,
+    unitPrice: Number(row.unit_price),
+    stockQuantity: Number(row.stock_quantity),
+    minQuantity: Number(row.min_quantity),
+    stepQuantity: Number(row.step_quantity),
+    // Retain legacy unit text as stored, but mark unsupported configurations
+    // unavailable until an admin explicitly corrects them.
+    available: row.enabled === true && Number(row.stock_quantity) > 0 && CustomQuantity.isSupportedUnit(row.unit)
+  };
+}
+
 let productVariationSchemaPromise = null;
 function ensureProductVariationsSchema() {
   if (!productVariationSchemaPromise) productVariationSchemaPromise = db.query(`CREATE TABLE IF NOT EXISTS product_variations (
@@ -997,10 +1057,11 @@ function ensureProductVariationsSchema() {
 
 async function getCatalogue() {
   await ensureProductVariationsSchema();
-  const [catResult, prodResult, variationResult] = await Promise.all([
+  const [catResult, prodResult, variationResult, customResult] = await Promise.all([
     db.query(`SELECT * FROM categories ORDER BY name`),
     db.query(`SELECT * FROM products ORDER BY id`),
-    db.query(`SELECT * FROM product_variations ORDER BY product_id, id`)
+    db.query(`SELECT * FROM product_variations ORDER BY product_id, id`),
+    db.query(`SELECT product_id,enabled,unit,unit_price,stock_quantity,min_quantity,step_quantity FROM product_custom_quantities ORDER BY product_id`)
   ]);
   const variations = new Map();
   for (const row of variationResult.rows) {
@@ -1008,20 +1069,22 @@ async function getCatalogue() {
     if (!variations.has(key)) variations.set(key, []);
     variations.get(key).push(rowToVariation(row));
   }
+  const customQuantities = new Map(customResult.rows.map(row => [Number(row.product_id), rowToCustomQuantity(row)]));
   return {
     categories: catResult.rows.map(rowToCategory),
     products: prodResult.rows.map(row => {
       const tableVariations = variations.get(Number(row.id)) || [];
-      return { ...rowToProduct(row), variations: tableVariations.length ? tableVariations : normalizeJsonbVariations(row.variations, row.name) };
+      return { ...rowToProduct(row), variations: tableVariations.length ? tableVariations : normalizeJsonbVariations(row.variations, row.name), customQuantity: customQuantities.get(Number(row.id)) || null };
     })
   };
 }
 
 async function getProducts() {
   await ensureProductVariationsSchema();
-  const [result, variationResult] = await Promise.all([
+  const [result, variationResult, customResult] = await Promise.all([
     db.query(`SELECT * FROM products`),
-    db.query(`SELECT * FROM product_variations ORDER BY product_id, id`)
+    db.query(`SELECT * FROM product_variations ORDER BY product_id, id`),
+    db.query(`SELECT product_id,enabled,unit,unit_price,stock_quantity,min_quantity,step_quantity FROM product_custom_quantities ORDER BY product_id`)
   ]);
   const variations = new Map();
   for (const row of variationResult.rows) {
@@ -1029,9 +1092,10 @@ async function getProducts() {
     if (!variations.has(key)) variations.set(key, []);
     variations.get(key).push(rowToVariation(row));
   }
+  const customQuantities = new Map(customResult.rows.map(row => [Number(row.product_id), rowToCustomQuantity(row)]));
   return result.rows.map(row => {
     const tableVariations = variations.get(Number(row.id)) || [];
-    return { ...rowToProduct(row), variations: tableVariations.length ? tableVariations : normalizeJsonbVariations(row.variations, row.name) };
+    return { ...rowToProduct(row), variations: tableVariations.length ? tableVariations : normalizeJsonbVariations(row.variations, row.name), customQuantity: customQuantities.get(Number(row.id)) || null };
   });
 }
 
@@ -1102,6 +1166,16 @@ async function replaceCatalogue(data) {
           }
         }
       }
+      if (p.customQuantityEdited === true) {
+        const custom = p.customQuantity;
+        await client.query(`INSERT INTO product_custom_quantities
+          (product_id,enabled,unit,unit_price,stock_quantity,min_quantity,step_quantity,updated_at)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,NOW())
+          ON CONFLICT (product_id) DO UPDATE SET enabled=EXCLUDED.enabled,unit=EXCLUDED.unit,
+            unit_price=EXCLUDED.unit_price,stock_quantity=EXCLUDED.stock_quantity,
+            min_quantity=EXCLUDED.min_quantity,step_quantity=EXCLUDED.step_quantity,updated_at=NOW()`,
+        [p.id, custom.enabled, custom.unit, custom.unitPrice, custom.stockQuantity, custom.minQuantity, custom.stepQuantity]);
+      }
     }
 
     await client.query("COMMIT");
@@ -1139,6 +1213,15 @@ function validateCatalogue(data) {
     if (typeof p.price !== "number" || p.price < 0) return `Invalid price on "${p.name}"`;
     if (p.available !== undefined && typeof p.available !== "boolean") return `Invalid availability on "${p.name}"`;
     if (p.variationsEdited !== undefined && typeof p.variationsEdited !== "boolean") return `Invalid variation edit flag on "${p.name}"`;
+    if (p.customQuantityEdited !== undefined && typeof p.customQuantityEdited !== "boolean") return `Invalid custom quantity edit flag on "${p.name}"`;
+    if (p.customQuantityEdited === true) {
+      const c = p.customQuantity;
+      if (!c || typeof c !== "object" || typeof c.enabled !== "boolean") return `Invalid custom quantity configuration on "${p.name}"`;
+      if (!CustomQuantity.isSupportedUnit(c.unit)) return `Unsupported custom quantity unit on "${p.name}"`;
+      if (CustomQuantity.parsePence(c.unitPrice) === null || CustomQuantity.parsePence(c.unitPrice) <= 0) return `Invalid custom quantity unit price on "${p.name}"`;
+      const stock = CustomQuantity.parseQuantity(c.stockQuantity), min = CustomQuantity.parseQuantity(c.minQuantity), step = CustomQuantity.parseQuantity(c.stepQuantity);
+      if (stock === null || stock < 0 || min === null || min <= 0 || step === null || step <= 0) return `Invalid custom quantity stock, minimum, or step on "${p.name}"`;
+    }
     if (p.variations !== undefined) {
       if (!Array.isArray(p.variations)) return `Invalid sizes on "${p.name}"`;
       const names = new Set();
@@ -1998,11 +2081,35 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     return res.status(500).json({ error: "Could not verify product prices — please try again" });
   }
   const lineItems = [];
-  let subtotal = 0;
+  let subtotalPence = 0;
   for (const item of items) {
     const p = products.find(x => x.id === item.productId);
     if (!p) return res.status(400).json({ error: `Product ${item.productId} no longer exists` });
     if (p.available === false) return res.status(409).json({ error: `${p.name} is sold out. Remove it from your basket to continue.` });
+    const customRequested = item.purchaseMode === "custom_quantity";
+    if (p.customQuantity?.enabled === true) {
+      const hasFixedOptions = Array.isArray(p.variations) && p.variations.length > 0;
+      if (!customRequested && !hasFixedOptions) return res.status(400).json({ error: `Choose a quantity for "${p.name}"` });
+    }
+    if (customRequested && p.customQuantity?.enabled === true) {
+      const checked = CustomQuantity.validateCustomQuantity(p.customQuantity, item);
+      if (!checked.ok) {
+        const messages = { invalid_quantity: "Enter a valid quantity with up to 3 decimal places", below_minimum: `The minimum quantity for ${p.name} is ${p.customQuantity.minQuantity}`, invalid_step: `Choose a valid quantity step for ${p.name}`, insufficient_stock: `${p.name} has insufficient stock`, invalid_unit: `Choose the configured unit for ${p.name}` };
+        return res.status(checked.reason === "insufficient_stock" ? 409 : 400).json({ error: messages[checked.reason] || `Custom quantity is unavailable for ${p.name}` });
+      }
+      const replacement = REPLACEMENT_OPTIONS.has(item.replacement) ? item.replacement : "";
+      const note = typeof item.note === "string" ? item.note.trim().slice(0, 300) : "";
+      const brands = Array.isArray(p.brands) ? p.brands.map(b => String(b).trim()).filter(Boolean) : [];
+      const brand = typeof item.brand === "string" ? item.brand.trim() : "";
+      if (brands.length && !brand) return res.status(400).json({ error: `Please select a brand for "${p.name}"` });
+      if (brand && !brands.includes(brand)) return res.status(400).json({ error: `Invalid brand selected for "${p.name}"` });
+      const line = { productId: p.id, name: p.name, price: checked.unitPrice, qty: checked.quantity, customQuantity: true, customUnit: checked.unit, unitPrice: checked.unitPrice, lineTotal: checked.lineTotal, lineTotalPence: checked.lineTotalPence, brand, replacement, note };
+      lineItems.push(line);
+      subtotalPence += checked.lineTotalPence;
+      if (!Number.isSafeInteger(subtotalPence)) return res.status(400).json({ error: "Order total is too large" });
+      continue;
+    }
+    if (customRequested) return res.status(409).json({ error: `Custom quantity ordering is not enabled for ${p.name}` });
     const qty = Math.min(99, Math.max(1, parseInt(item.qty, 10) || 1));
     const variations = Array.isArray(p.variations) ? p.variations : [];
     let variation = null;
@@ -2033,9 +2140,10 @@ app.post("/api/orders", requireAuth, async (req, res) => {
 
     const price = variation ? variation.price : p.price;
     lineItems.push({ productId: p.id, variationId: variation?.id || null, size: variation?.size || "", variationLabel: variation?.label || variation?.size || "", sku: variation?.sku || "", name: p.name, price, qty, brand, replacement, note });
-    subtotal += price * qty;
+    subtotalPence += Math.round(price * 100) * qty;
+    if (!Number.isSafeInteger(subtotalPence)) return res.status(400).json({ error: "Order total is too large" });
   }
-  subtotal = Math.round(subtotal * 100) / 100;
+  const subtotal = subtotalPence / 100;
 
   let cleanNewsletterCoupon = "";
   let newsletterDiscount = 0;
@@ -2197,6 +2305,7 @@ app.post("/api/orders", requireAuth, async (req, res) => {
     return res.status(409).json({ error: "A product price changed during checkout. Review your basket and try again." });
   }
   if (order.items.some(item => item.variationId)) broadcastCatalogueUpdate({ type: "variation-stock-updated" });
+  if (order.items.some(item => item.customQuantity === true)) broadcastCatalogueUpdate({ type: "custom-quantity-stock-updated" });
 
   // Best-effort: save the phone number on the account so future checkouts
   // can prefill it. Never blocks the order response.
@@ -2228,7 +2337,10 @@ app.post("/api/orders", requireAuth, async (req, res) => {
         },
         quantity: 1
       }]
-    : lineItems.map(li => ({
+    : lineItems.map(li => li.customQuantity ? ({
+        price_data: { currency: "gbp", product_data: { name: `${li.name} (${li.qty} ${li.customUnit})` }, unit_amount: li.lineTotalPence },
+        quantity: 1
+      }) : ({
         price_data: {
           currency: "gbp",
           product_data: { name: [li.name, li.size, li.brand].filter(Boolean).join(" — ") },

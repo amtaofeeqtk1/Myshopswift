@@ -67,6 +67,7 @@ async function otherQuery(sql, params = []) {
   if (q.startsWith("SELECT * FROM categories")) return { rows: store.categories.map(c => ({ ...c })) };
   if (q.startsWith("SELECT * FROM products")) return { rows: store.products.map(p => ({ ...p })) };
   if (q.startsWith("SELECT * FROM product_variations")) return { rows: store.productVariations.map(v=>({...v})) };
+  if (q.startsWith("SELECT product_id,enabled,unit,unit_price,stock_quantity,min_quantity,step_quantity FROM product_custom_quantities")) return { rows: [] };
   if (q.startsWith("SELECT token FROM admin_sessions")) return { rows: params[0] === "admintoken" ? [{ token: "admintoken" }] : [] };
   if (q.includes("FROM sessions s JOIN users u")) return { rows: params[0] === "usertoken" ? [{ id: "u1", name: "Cust", email: "c@x.com", phone: "", email_verified: true, created_at: new Date() }] : [] };
   if (q.startsWith("DELETE FROM categories WHERE id != ALL")) { store.categories = store.categories.filter(c => params[0].includes(c.id)); return { rows: [] }; }

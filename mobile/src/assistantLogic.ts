@@ -50,6 +50,7 @@ export function addLineToCart(
 ): { ok: true; cart: CartLine[]; name: string; qty: number; brand: string } | { ok: false; error: string } {
   const p = products.find(x => String(x.id) === String(productId));
   if (!p) return { ok: false, error: 'That product is no longer available. Please refresh the catalogue.' };
+  if (p.customQuantity?.enabled === true) return { ok: false, error: `Please open ${p.name} and select a custom quantity before adding it to your basket.` };
   if (p.available === false) return { ok: false, error: `${p.name} is sold out. Please choose another product.` };
   if (Array.isArray(p.variations) && p.variations.length) return { ok: false, error: `Please choose a size for ${p.name} before adding it to your basket.` };
   const q = Number(qty);

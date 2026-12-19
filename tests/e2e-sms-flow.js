@@ -41,10 +41,10 @@ for (const k of ["SMTP_HOST", "SMTP_USER", "SMTP_PASS", "OPENAI_API_KEY", "CONTA
 
 // ---------------- fakes ----------------
 const store = {
-  confirmations: new Map(), orders: new Map(), smsRows: [], productVariations: [],
+  confirmations: new Map(), orders: new Map(), smsRows: [], productVariations: [], customQuantities: [],
   notifications: new Map(), newsletterSubscribers: [], newsletterSuppressions: new Map(),
   newsletterConsentEvents: [], schemaEnsured: false, breakOrderReads: false,
-  productAvailable: true, sellOutAtLock: false,
+  productAvailable: true, sellOutAtLock: false, failOrderInsert: false, transactionSnapshot: null,
   // JSONB is a read-only fallback. A separate table row is required for purchase.
   variationProduct: {
     id: 2, name: "Sweet Beans", category: "grocery", price: "6.99", old_price: null,
@@ -57,7 +57,8 @@ const store = {
 };
 const USER = { id: "u1", name: "Test Customer", email: "c@example.com", password_hash: bcrypt.hashSync("password123", 4), phone: "", email_verified: true, created_at: new Date() };
 const OTHER = { id: "u2", name: "Other Person", email: "o@example.com", password_hash: "x", phone: "", email_verified: true, created_at: new Date() };
-const SESSIONS = { usertoken: USER, othertoken: OTHER };
+const THIRD = { id: "u3", name: "Third Person", email: "t@example.com", password_hash: "x", phone: "", email_verified: true, created_at: new Date() };
+const SESSIONS = { usertoken: USER, othertoken: OTHER, thirdtoken: THIRD };
 
 const norm = sql => sql.replace(/\s+/g, " ").trim();
 
@@ -65,6 +66,9 @@ class FakePool {
   async connect() { return { query: (...a) => this.query(...a), release() {} }; }
   async query(sql, params = []) {
     const q = norm(sql);
+    if (q === "BEGIN") { store.transactionSnapshot = { productVariations: structuredClone(store.productVariations), customQuantities: structuredClone(store.customQuantities), orders: structuredClone(store.orders) }; return { rows: [] }; }
+    if (q === "COMMIT") { store.transactionSnapshot = null; return { rows: [] }; }
+    if (q === "ROLLBACK") { if (store.transactionSnapshot) { store.productVariations=store.transactionSnapshot.productVariations;store.customQuantities=store.transactionSnapshot.customQuantities;store.orders=store.transactionSnapshot.orders;store.transactionSnapshot=null; } return { rows: [] }; }
     if (q.startsWith("SELECT NOW()")) return { rows: [{}] };
     if (q.startsWith("CREATE TABLE IF NOT EXISTS product_variations")) return { rows: [] };
     if (q.includes("CREATE TABLE IF NOT EXISTS sms_notifications")) { store.schemaEnsured = true; return { rows: [] }; }
@@ -147,8 +151,23 @@ class FakePool {
       store.productVariations.push({ id, product_id, size_name, price: String(price), stock_quantity: Number(stock_quantity), available });
       return { rows: [{ id }] };
     }
+    if (q.startsWith("SELECT product_id,enabled,unit,unit_price,stock_quantity,min_quantity,step_quantity FROM product_custom_quantities ORDER BY")) return { rows: store.customQuantities.map(x=>({...x})) };
+    if (q.startsWith("SELECT product_id,enabled,unit,unit_price,stock_quantity,min_quantity,step_quantity FROM product_custom_quantities WHERE product_id=$1 FOR UPDATE")) {
+      const c=store.customQuantities.find(x=>Number(x.product_id)===Number(params[0]));return {rows:c?[{...c}]:[]};
+    }
+    if (q.startsWith("INSERT INTO product_custom_quantities")) {
+      const [product_id,enabled,unit,unit_price,stock_quantity,min_quantity,step_quantity]=params;
+      const c={product_id,enabled,unit,unit_price:String(unit_price),stock_quantity:String(stock_quantity),min_quantity:String(min_quantity),step_quantity:String(step_quantity)};
+      const prior=store.customQuantities.findIndex(x=>Number(x.product_id)===Number(product_id));if(prior<0)store.customQuantities.push(c);else store.customQuantities[prior]=c;return {rows:[]};
+    }
+    if (q.startsWith("UPDATE product_custom_quantities SET stock_quantity=stock_quantity-$1::numeric")) {
+      const c=store.customQuantities.find(x=>Number(x.product_id)===Number(params[1]));const next=c?Number(c.stock_quantity)-Number(params[0]):NaN;
+      if(c&&c.enabled&&next>=-1e-9){c.stock_quantity=next.toFixed(3);return {rows:[{product_id:c.product_id}],rowCount:1};}return {rows:[],rowCount:0};
+    }
+    if (q.startsWith("UPDATE product_custom_quantities SET stock_quantity=stock_quantity+$1::numeric")) {
+      const c=store.customQuantities.find(x=>Number(x.product_id)===Number(params[1]));if(c)c.stock_quantity=(Number(c.stock_quantity)+Number(params[0])).toFixed(3);return {rows:c?[{product_id:c.product_id}]:[],rowCount:c?1:0};
+    }
 
-    if (q === "BEGIN" || q === "COMMIT" || q === "ROLLBACK") return { rows: [] };
     if (q.startsWith("SELECT id, name, price, available FROM products WHERE id = ANY")) {
       if(store.sellOutAtLock){store.productAvailable=false;store.sellOutAtLock=false;}
       return {rows:params[0].flatMap(id=>id===1?[{id:1,name:"Rice",price:"10.00",available:store.productAvailable}]:id===2?[{id:2,name:store.variationProduct.name,price:store.variationProduct.price,available:store.variationProduct.available}]:[])};
@@ -181,6 +200,7 @@ class FakePool {
     if (q.startsWith("SELECT COUNT(*)::int AS n FROM orders")) return { rows: [{ n: 2 }] };
 
     if (q.startsWith("INSERT INTO orders")) {
+      if(store.failOrderInsert){store.failOrderInsert=false;throw new Error("simulated order insert failure");}
       const [id, user_id, customer_name, customer_email, phone, items, subtotal, delivery_fee, delivery_free_reason, total,
         points_used, points_value, amount_due, points_deducted, payment_method, address, order_note, status, created_at, newsletter_discount, newsletter_coupon_code] = params;
       store.orders.set(id, {
@@ -256,6 +276,7 @@ const fakeRewards = {
 const realStripe = require("stripe")("sk_test_fake");
 const stripeSessions = new Map(); // sessionId -> orderId
 const stripeSessionOptions = new Map();
+let stripeCreateFails = false;
 const paidOrders = new Set();      // orders Stripe reports as paid (used by the admin delivery check, which asks Stripe directly)
 const refundedOrders = new Set();  // orders whose payment was fully refunded in Stripe
 const stripeStats = { list: 0, retrieve: 0, intents: 0 };
@@ -264,7 +285,7 @@ function fakeStripeFactory() {
   return {
     webhooks: realStripe.webhooks,
     checkout: { sessions: {
-      create: async opts => { const id = "cs_" + crypto.randomBytes(4).toString("hex"); stripeSessions.set(id, opts.metadata.orderId); stripeSessionOptions.set(id,opts); return { id, url: "https://checkout.stripe.test/" + id }; },
+      create: async opts => { if(stripeCreateFails)throw new Error("simulated Stripe session failure");const id = "cs_" + crypto.randomBytes(4).toString("hex"); stripeSessions.set(id, opts.metadata.orderId); stripeSessionOptions.set(id,opts); return { id, url: "https://checkout.stripe.test/" + id }; },
       retrieve: async id => { stripeStats.retrieve++; if (stripeOutage) throw new Error("stripe unreachable"); return { id, payment_status: "paid", payment_intent: "pi_" + stripeSessions.get(id), metadata: { orderId: stripeSessions.get(id) } }; },
       list: async () => {
         stripeStats.list++; if (stripeOutage) throw new Error("stripe unreachable");
@@ -798,6 +819,104 @@ async function step(name, fn) {
     store.productVariations=[];
   });
 
+  await step("custom quantity catalogue configuration is published and returned without changing ordinary products", async () => {
+    const catalog=(await http("GET","/api/products")).json;
+    const rice=catalog.products.find(p=>p.id===1);
+    assert.equal(rice.customQuantity,null);
+    for(const unit of ["stone","KG"," kg "]){
+      const invalid={categories:catalog.categories,products:catalog.products.map(p=>p.id===1?{...p,customQuantityEdited:true,customQuantity:{enabled:true,unit,unitPrice:2.5,stockQuantity:4,minQuantity:0.25,stepQuantity:0.125}}:p)};
+      const rejected=await http("PUT","/api/products",{...admin,body:invalid});
+      assert.equal(rejected.status,400,`authenticated admin cannot save unit ${JSON.stringify(unit)} by bypassing the UI`);
+      assert.equal(store.customQuantities.length,0,"invalid unit never reaches inventory storage");
+    }
+    const payload={categories:catalog.categories,products:catalog.products.map(p=>p.id===1?{...p,customQuantityEdited:true,customQuantity:{enabled:true,unit:"kg",unitPrice:2.5,stockQuantity:4,minQuantity:0.25,stepQuantity:0.125}}:p)};
+    const saved=await http("PUT","/api/products",{...admin,body:payload});assert.equal(saved.status,200,saved.text);
+    const configured=(await http("GET","/api/products")).json.products.find(p=>p.id===1).customQuantity;
+    assert.deepEqual(configured,{enabled:true,unit:"kg",unitPrice:2.5,stockQuantity:4,minQuantity:0.25,stepQuantity:0.125,available:true});
+    assert.deepEqual((await http("GET","/api/products")).json.products.find(p=>p.id===2).variations.map(v=>v.label),["1.5kg","4kg"]);
+    store.customQuantities[0].unit="KG";
+    const legacy=(await http("GET","/api/products")).json.products.find(p=>p.id===1).customQuantity;
+    assert.equal(legacy.unit,"KG","unsupported existing unit is returned unchanged, not normalized or rewritten");
+    assert.equal(legacy.available,false,"unsupported existing configuration is marked unavailable");
+    const blocked=await placeOrder({items:[{productId:1,purchaseMode:"custom_quantity",qty:"0.5",unit:"KG"}]});
+    assert.equal(blocked.status,400,"unsupported existing configuration cannot be purchased");
+    store.customQuantities[0].unit="kg";
+  });
+
+  await step("products with custom quantity enabled retain fixed-variation checkout", async () => {
+    store.productVariations=[{id:221,product_id:2,size_name:"1.5kg",price:"6.99",stock_quantity:2,available:true}];
+    store.customQuantities.push({product_id:2,enabled:true,unit:"kg",unit_price:"2.50",stock_quantity:"3.000",min_quantity:"0.250",step_quantity:"0.250"});
+    const placed=await placeOrder({items:[{productId:2,variationId:221,qty:1}]});assert.equal(placed.status,201,placed.text);
+    assert.deepEqual(placed.json.order.items.map(i=>[i.variationId,i.price,i.qty]),[[221,6.99,1]]);
+    assert.equal(store.productVariations[0].stock_quantity,1);
+    await http("POST",`/api/orders/${placed.json.order.id}/cancel-card-checkout`,user);
+    assert.equal(store.productVariations[0].stock_quantity,2);
+    store.productVariations=[];store.customQuantities=store.customQuantities.filter(c=>Number(c.product_id)!==2);
+  });
+
+  await step("custom quantity checkout validates precision, unit, minimum, step and stock using database prices", async () => {
+    const request=(qty,extra={})=>placeOrder({items:[{productId:1,purchaseMode:"custom_quantity",qty,unit:"kg",price:0.01,...extra}]});
+    assert.equal((await placeOrder({items:[{productId:1,qty:1}]})).status,400,"ordinary unit count cannot bypass enabled custom quantity mode");
+    for(const qty of ["0.3750","0.1234",0.1234]) {const r=await request(qty);assert.equal(r.status,400,`reject ${qty} precision`);}
+    assert.equal((await request("0.125")).status,400,"below minimum");
+    assert.equal((await request("0.300")).status,400,"not aligned to step");
+    assert.equal((await request("4.125")).status,409,"over available stock");
+    assert.equal((await request("0.375",{unit:"g"})).status,400,"wrong unit");
+    const before=Number(store.customQuantities[0].stock_quantity);
+    const placed=await request("0.375");assert.equal(placed.status,201,placed.text);
+    assert.equal(placed.json.order.subtotal,0.94,"server line total rounds to nearest penny using the configured price");
+    assert.deepEqual(placed.json.order.items.map(i=>[i.customQuantity,i.customUnit,i.qty,i.unitPrice,i.lineTotal,i.lineTotalPence]),[[true,"kg","0.375",2.5,0.94,94]]);
+    assert.equal(Number(store.customQuantities[0].stock_quantity),before-0.375);
+    const sessionId=[...stripeSessions.entries()].find(([,id])=>id===placed.json.order.id)[0];
+    const stripeItems=stripeSessionOptions.get(sessionId).line_items;
+    assert.deepEqual([stripeItems[0].price_data.unit_amount,stripeItems[0].quantity,stripeItems[0].price_data.product_data.name],[94,1,"Rice (0.375 kg)"],"Stripe receives the rounded full line total as one unit and identifies the measured quantity");
+    assert.equal(stripeItems.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0),Math.round(placed.json.order.amountDue*100),"Stripe amount includes the complete amount due, including delivery");
+    const restored=await http("POST",`/api/orders/${placed.json.order.id}/cancel-card-checkout`,user);assert.equal(restored.status,200);
+    assert.equal(Number(store.customQuantities[0].stock_quantity),before);
+    await http("POST",`/api/orders/${placed.json.order.id}/cancel-card-checkout`,user);
+    assert.equal(Number(store.customQuantities[0].stock_quantity),before,"repeat cancellation restores stock exactly once");
+
+    store.productVariations=[{id:331,product_id:2,size_name:"1.5kg",price:"6.99",stock_quantity:2,available:true}];
+    const mixed=await placeOrder({items:[
+      {productId:1,purchaseMode:"custom_quantity",qty:"0.5",unit:"kg",price:0.01},
+      {productId:2,variationId:331,qty:1,price:0.01}
+    ]});
+    assert.equal(mixed.status,201,mixed.text);
+    assert.equal(mixed.json.order.subtotal,8.24,"mixed custom and fixed-variation basket uses both authoritative prices");
+    assert.deepEqual(mixed.json.order.items.map(item=>[item.customQuantity===true,item.variationId||null,item.qty,item.price]),[[true,null,"0.5",2.5],[false,331,1,6.99]]);
+    const mixedSession=[...stripeSessions.entries()].find(([,id])=>id===mixed.json.order.id)[0];
+    const mixedStripe=stripeSessionOptions.get(mixedSession).line_items;
+    assert.deepEqual(mixedStripe.slice(0,2).map(line=>[line.price_data.unit_amount,line.quantity,line.price_data.product_data.name]),[[125,1,"Rice (0.5 kg)"],[699,1,"Sweet Beans — 1.5kg"]]);
+    assert.equal(mixedStripe.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0),Math.round(mixed.json.order.amountDue*100));
+    assert.equal(Number(store.customQuantities[0].stock_quantity),before-0.5);
+    assert.equal(store.productVariations[0].stock_quantity,1);
+    await http("POST",`/api/orders/${mixed.json.order.id}/cancel-card-checkout`,user);
+    assert.equal(Number(store.customQuantities[0].stock_quantity),before);
+    assert.equal(store.productVariations[0].stock_quantity,2);
+    await http("POST",`/api/orders/${mixed.json.order.id}/cancel-card-checkout`,user);
+    assert.equal(Number(store.customQuantities[0].stock_quantity),before,"mixed order cancellation does not restore custom stock twice");
+    assert.equal(store.productVariations[0].stock_quantity,2,"mixed order cancellation does not restore variation stock twice");
+    store.productVariations=[];
+
+    stripeCreateFails=true;
+    const failedStripe=await placeOrder({items:[{productId:1,purchaseMode:"custom_quantity",qty:"0.5",unit:"kg"}]});
+    stripeCreateFails=false;
+    assert.equal(failedStripe.status,500,"Stripe session failure is returned without claiming payment");
+    const failedOrder=[...store.orders.values()].at(-1);
+    assert.equal(failedOrder.status,"cancelled");
+    assert.equal(Number(store.customQuantities[0].stock_quantity),before,"Stripe session failure releases reserved custom stock");
+  });
+
+  await step("duplicate custom lines cannot oversell and failed order insert rolls back stock deduction", async () => {
+    const before=Number(store.customQuantities[0].stock_quantity),ordersBefore=store.orders.size;
+    const over=await placeOrder({items:[{productId:1,purchaseMode:"custom_quantity",qty:"2.5",unit:"kg"},{productId:1,purchaseMode:"custom_quantity",qty:"2",unit:"kg"}]});
+    assert.equal(over.status,409);assert.equal(Number(store.customQuantities[0].stock_quantity),before);assert.equal(store.orders.size,ordersBefore);
+    store.failOrderInsert=true;
+    const failed=await placeOrder({items:[{productId:1,purchaseMode:"custom_quantity",qty:"0.5",unit:"kg"}]});
+    assert.equal(failed.status,500);assert.equal(Number(store.customQuantities[0].stock_quantity),before,"transaction rollback restores custom stock");assert.equal(store.orders.size,ordersBefore);
+    store.customQuantities=[];
+  });
+
   await step(`customer session cookie is ${PRODUCTION ? "Secure + HttpOnly" : "HttpOnly"} (NODE_ENV=${process.env.NODE_ENV})`, async () => {
     const r = await http("POST", "/api/auth/login", { body: { email: "c@example.com", password: "password123" } });
     assert.equal(r.status, 200);
@@ -849,6 +968,44 @@ async function step(name, fn) {
     assert.equal(store.newsletterSubscribers[0].coupon_redeemed_order_id,placed.json.order.id);
     const reused=await placeOrder({newsletterCouponCode:coupon},other);
     assert.equal(reused.status,400);assert.equal(store.orders.size,before+1);
+  });
+
+  await step("custom quantity coupon, points, delivery and Stripe totals preserve checkout rules", async () => {
+    const third={cookie:"session=thirdtoken"};
+    const subscribed=await http("POST","/api/newsletter/subscribe",{body:{email:THIRD.email,consent:true}});
+    assert.equal(subscribed.status,200);
+    const coupon=store.newsletterSubscribers.find(row=>row.email===THIRD.email).first_order_coupon_code;
+    store.customQuantities.push({product_id:1,enabled:true,unit:"kg",unit_price:"2.50",stock_quantity:"3.000",min_quantity:"0.250",step_quantity:"0.250"});
+    const priorPoints=testPointsBalance;
+    testPointsBalance=1000;
+    const placed=await placeOrder({items:[{productId:1,purchaseMode:"custom_quantity",qty:"1.000",unit:"kg",price:0.01,stock:999}],newsletterCouponCode:coupon,pointsToUse:20},third);
+    assert.equal(placed.status,201,placed.text);
+    const order=placed.json.order;
+    assert.equal(order.subtotal,2.5,"subtotal uses the database unit price and measured quantity");
+    assert.equal(order.newsletterDiscount,0.13,"5% coupon rounds to the nearest penny");
+    assert.equal(order.deliveryFee,5.99,"existing delivery charge is applied to the custom quantity order");
+    assert.equal(order.total,8.36,"order total includes custom line, coupon and delivery");
+    assert.equal(order.pointsUsed,20);
+    assert.equal(order.pointsValue,2);
+    assert.equal(order.amountDue,6.36);
+    assert.equal(order.pointsDeducted,false,"points are held until the card payment is verified");
+    assert.equal(testPointsBalance,1000,"creating a card checkout does not debit points early");
+    assert.deepEqual(order.items.map(item=>[item.customQuantity,item.qty,item.customUnit,item.unitPrice,item.lineTotal]),[[true,"1","kg",2.5,2.5]]);
+    const sessionId=[...stripeSessions.entries()].find(([,id])=>id===order.id)[0];
+    const stripeItems=stripeSessionOptions.get(sessionId).line_items;
+    assert.equal(stripeItems.length,1,"coupon and points are consolidated with delivery into the authoritative amount due");
+    assert.deepEqual([stripeItems[0].price_data.currency,stripeItems[0].price_data.unit_amount,stripeItems[0].quantity],["gbp",636,1]);
+    assert.match(stripeItems[0].price_data.product_data.name,/newsletter 5% offer/);
+    assert.match(stripeItems[0].price_data.product_data.name,/£2\.00 paid with points/);
+    assert.equal(stripeItems.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0),636);
+    assert.equal(store.newsletterSubscribers.find(row=>row.email===THIRD.email).coupon_redeemed_order_id,order.id);
+    const confirmed=await http("POST",`/api/orders/${order.id}/confirm-card-payment`,{...third,body:{sessionId}});
+    assert.equal(confirmed.status,200,confirmed.text);
+    assert.equal(store.orders.get(order.id).points_deducted,true);
+    assert.equal(store.orders.get(order.id).status,"pending");
+    assert.equal(testPointsBalance,980,"verified payment deducts the saved 20-point amount exactly once");
+    testPointsBalance=priorPoints;
+    store.customQuantities=[];
   });
 
   out(`\n${passed} passed, ${failed} failed\n`);
