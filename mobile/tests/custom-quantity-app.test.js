@@ -58,6 +58,7 @@ test('basket survives a simulated app restart and is revalidated against a refre
 test('checkout refreshes catalogue and sends custom quantity metadata without client price or stock; card flow is preserved',async()=>{
   const e=await createEnv({user:true,products:[beans]}).start();await openProduct(e,'Loose Beans');await enterCustom(e,'1.5');await e.pressText('Add to basket · £5.24');
   await e.pressText('Continue to checkout');assert.equal(e.screen(),'Checkout');await e.type('07123 456789','07123 456789');
+  await e.type('Postcode','E1 6AN');await new Promise(resolve=>setTimeout(resolve,400));await e.settle();
   assert.ok(hasText(e,'£5.24'));await e.pressText('Pay by Card');await e.settle();
   assert.ok(e.orderPayload);assert.equal(e.orderPayload.paymentMethod,'card');assert.deepEqual(e.orderPayload.items,[{productId:7,qty:'1.5',purchaseMode:'custom_quantity',unit:'kg',brand:'',replacement:'',note:''}]);
   assert.equal('price' in e.orderPayload.items[0],false);assert.equal('stock' in e.orderPayload.items[0],false);

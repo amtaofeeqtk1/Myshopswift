@@ -344,6 +344,7 @@
     <button class="tab-btn" data-tab="categories">Categories</button>
     <button class="tab-btn" data-tab="orders">Orders</button>
     <button class="tab-btn" data-tab="customers">Customers</button>
+    <button class="tab-btn" data-tab="delivery-zones">Delivery Zones</button>
     <button class="tab-btn" data-tab="fastpicks">Today's Fast Picks</button>
     <button class="tab-btn" data-tab="clubcard">Clubcard</button>
     <button class="tab-btn" data-tab="rewards">Rewards</button>
@@ -351,6 +352,20 @@
     <button class="tab-btn" data-tab="newsletter">Email Marketing</button>
   </div>
 
+  <section class="panel" id="panel-delivery-zones">
+    <h2>Delivery Zones</h2>
+    <p class="hint">Only active zones provide delivery coverage. Enter full UK postcodes or outward codes, one per line or separated by commas.</p>
+    <form id="deliveryZoneForm" style="display:grid;gap:10px;max-width:620px;margin:16px 0 24px;">
+      <input type="hidden" id="zoneId">
+      <label>Zone name <input id="zoneName" required maxlength="120" placeholder="East London"></label>
+      <label>Delivery fee (£) <input id="zoneFee" required type="number" min="0" max="99999999.99" step="0.01"></label>
+      <label>Postcodes <textarea id="zonePostcodes" required rows="4" placeholder="E1, E2 8AA"></textarea></label>
+      <label><input type="checkbox" id="zoneActive" checked> Active</label>
+      <div><button class="btn btn-dark" type="submit">Save zone</button> <button class="btn btn-outline" type="button" id="zoneCancel">Clear form</button></div>
+      <p id="zoneMessage" role="status" aria-live="polite"></p>
+    </form>
+    <div id="deliveryZoneList"></div>
+  </section>
   <section class="panel active" id="panel-products">
     <div class="toolbar">
       <h2>Products <span class="mono" style="font-size:13px;color:#888;" id="productCount"></span></h2>
@@ -1120,7 +1135,37 @@
       if(btn.dataset.tab==="newsletter") loadNewsletter();
       if(btn.dataset.tab==="clubcard") MswClubcardAdmin.load();
       if(btn.dataset.tab==="fastpicks") MswFastPicksAdmin.load();
+      if(btn.dataset.tab==="delivery-zones") loadDeliveryZones();
     });
+  });
+
+  let deliveryZoneRows=[];
+  const zoneField=id=>document.getElementById(id);
+  async function zoneRequest(path,options={}){
+    const r=await fetch(path,{...options,headers:{"Content-Type":"application/json"}});
+    const data=await r.json();
+    if(!r.ok)throw new Error(data.error||"Could not update delivery zones.");
+    return data;
+  }
+  function resetZoneForm(){zoneField("deliveryZoneForm").reset();zoneField("zoneId").value="";}
+  function renderDeliveryZones(rows){
+    deliveryZoneRows=rows;
+    const box=zoneField("deliveryZoneList");
+    box.innerHTML=rows.length?rows.map(z=>`<article style="border:1px solid var(--line,#ddd);border-radius:12px;padding:14px;margin:10px 0;overflow-wrap:anywhere"><strong>${escapeHtml(z.name)}</strong> · £${Number(z.fee).toFixed(2)} · ${z.active?"Active":"Inactive"}<p>${escapeHtml(z.postcodes.join(", "))}</p><small>Created ${new Date(z.created_at).toLocaleString("en-GB")} · Updated ${new Date(z.updated_at).toLocaleString("en-GB")}</small><div style="margin-top:8px"><button class="btn btn-outline" data-zone-edit="${z.id}">Edit</button> <button class="btn btn-outline" data-zone-toggle="${z.id}">${z.active?"Deactivate":"Activate"}</button> <button class="btn btn-outline" data-zone-delete="${z.id}">Delete</button></div></article>`).join(""):"<p>No delivery zones yet. Create an active zone to enable delivery.</p>";
+  }
+  async function loadDeliveryZones(){try{renderDeliveryZones((await zoneRequest("/api/admin/delivery-zones")).zones);}catch(e){zoneField("zoneMessage").textContent=e.message;}}
+  zoneField("zoneCancel").addEventListener("click",()=>{resetZoneForm();zoneField("zoneMessage").textContent="";});
+  zoneField("deliveryZoneForm").addEventListener("submit",async e=>{
+    e.preventDefault();const id=zoneField("zoneId").value;
+    const body={name:zoneField("zoneName").value,fee:zoneField("zoneFee").value,postcodes:zoneField("zonePostcodes").value,active:zoneField("zoneActive").checked};
+    try{const data=await zoneRequest("/api/admin/delivery-zones"+(id?"/"+id:""),{method:id?"PUT":"POST",body:JSON.stringify(body)});renderDeliveryZones(data.zones);resetZoneForm();zoneField("zoneMessage").textContent="Zone saved.";}catch(error){zoneField("zoneMessage").textContent=error.message;}
+  });
+  zoneField("deliveryZoneList").addEventListener("click",async e=>{
+    const b=e.target.closest("button");if(!b)return;
+    const id=b.dataset.zoneEdit||b.dataset.zoneToggle||b.dataset.zoneDelete,z=deliveryZoneRows.find(r=>String(r.id)===id);if(!z)return;
+    if(b.dataset.zoneEdit){zoneField("zoneId").value=z.id;zoneField("zoneName").value=z.name;zoneField("zoneFee").value=Number(z.fee).toFixed(2);zoneField("zonePostcodes").value=z.postcodes.join("\n");zoneField("zoneActive").checked=z.active;zoneField("zoneName").focus();return;}
+    if(b.dataset.zoneDelete&&!confirm("Delete this delivery zone?"))return;
+    try{const data=await zoneRequest("/api/admin/delivery-zones/"+id+(b.dataset.zoneToggle?"/status":""),{method:b.dataset.zoneToggle?"PATCH":"DELETE",...(b.dataset.zoneToggle?{body:JSON.stringify({active:!z.active})}:{})});renderDeliveryZones(data.zones);resetZoneForm();zoneField("zoneMessage").textContent="Zone updated.";}catch(error){zoneField("zoneMessage").textContent=error.message;}
   });
 
   // ---------- Newsletter subscribers and campaigns ----------

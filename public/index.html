@@ -1093,6 +1093,7 @@
         <div class="field"><label>City</label><input type="text" id="addrCity" placeholder="London"></div>
         <div class="field"><label>Postcode</label><input type="text" id="addrPostcode" placeholder="E1 6AN"></div>
       </div>
+      <div class="hint" id="deliveryZoneMessage" role="status" aria-live="polite"></div>
       <div class="field"><label for="phoneCountryCode">Phone Country Code</label><select id="phoneCountryCode" aria-label="Phone Country Code"><option value="+44" selected>44 (UK)</option></select></div>
       <div class="field"><label for="addrPhone">Phone Number</label><input type="tel" id="addrPhone" inputmode="numeric" autocomplete="tel-national" maxlength="14" placeholder="07123 456789" aria-describedby="checkoutError"></div>
       <div class="field"><label>Customer details</label><div class="hint" id="checkoutCustomerDetails">Your account name and email will be used for this order.</div></div>
@@ -2208,7 +2209,31 @@
   // Delivery fee is decided server-side (see calculateDeliveryFee in
   // server.js) — this is fetched once per checkout-modal open purely for
   // display; the order-creation request recalculates it authoritatively.
-  let checkoutDelivery = { fee: 5.99, reason: null };
+  let checkoutDelivery = { fee: 0, reason: null, available: false, postcode: "" };
+  let deliveryRequest = 0, deliveryTimer;
+  async function refreshDeliveryEstimate(){
+    const request=++deliveryRequest,postcode=document.getElementById("addrPostcode").value.trim();
+    const message=document.getElementById("deliveryZoneMessage");
+    checkoutDelivery={fee:0,reason:null,available:false,postcode};
+    message.textContent=postcode?"Checking delivery availability…":"Enter your postcode to check delivery.";
+    updateCheckoutSummary();
+    if(!postcode)return;
+    try{
+      const r=await fetch(`/api/checkout/delivery-estimate?subtotal=${checkoutCartTotal()}&postcode=${encodeURIComponent(postcode)}`);
+      const data=await r.json();if(request!==deliveryRequest)return;
+      if(!r.ok||!data.available){message.textContent=data.error||"Could not check delivery availability.";return;}
+      checkoutDelivery={fee:data.deliveryFee,reason:data.deliveryFreeReason,available:true,postcode};
+      message.textContent=`Delivery zone: ${data.zone.name}${data.deliveryFreeReason?" · "+data.deliveryFreeReason:""}`;
+    }catch(_){if(request===deliveryRequest)message.textContent="Could not check delivery. Please try again.";}
+    finally{if(request===deliveryRequest)updateCheckoutSummary();}
+  }
+  document.getElementById("addrPostcode").addEventListener("input",()=>{
+    ++deliveryRequest;clearTimeout(deliveryTimer);
+    checkoutDelivery={fee:0,reason:null,available:false,postcode:""};
+    document.getElementById("deliveryZoneMessage").textContent="Checking delivery availability…";
+    updateCheckoutSummary();deliveryTimer=setTimeout(refreshDeliveryEstimate,350);
+  });
+  document.getElementById("savedAddressChooser").addEventListener("change",()=>document.getElementById("addrPostcode").dispatchEvent(new Event("input")));
   let checkoutOfferValid = false;
   let checkoutOfferCode = "";
 
@@ -2243,7 +2268,7 @@
       ? `Applying ${pointsUsed} points = -${fmt(pointsValue)}`
       : "";
 
-    const deliveryDisplay = deliveryFee > 0
+    const deliveryDisplay = !checkoutDelivery.available ? "Pending postcode" : deliveryFee > 0
       ? fmt(deliveryFee)
       : `FREE${checkoutDelivery.reason ? ` (${checkoutDelivery.reason})` : ""}`;
 
@@ -2263,8 +2288,9 @@
     if(pointsUsed > 0){
       rows.push(`<span>Points applied</span><span>-${fmt(pointsValue)}</span>`);
     }
-    rows.push(`<span><strong>Total</strong></span><span><strong>${fmt(pointsUsed > 0 ? amountDue : grandTotal)}</strong></span>`);
+    rows.push(`<span><strong>Total</strong></span><span><strong>${checkoutDelivery.available?fmt(pointsUsed > 0 ? amountDue : grandTotal):"Pending delivery"}</strong></span>`);
     document.getElementById("checkoutSummary").innerHTML = rows.join("");
+    document.getElementById("placeOrderBtn").disabled=!checkoutDelivery.available;
 
     const payMethodField = document.querySelector('input[name="payMethod"]').closest(".field");
     const hint = document.getElementById("payMethodHint");
@@ -2300,14 +2326,7 @@
       }
     }catch(e){ /* points payment simply stays unavailable if this fails */ }
 
-    try{
-      const subtotal = checkoutCartTotal();
-      const res = await fetch(`/api/checkout/delivery-estimate?subtotal=${subtotal}`);
-      if(res.ok){
-        const data = await res.json();
-        checkoutDelivery = { fee: data.deliveryFee || 0, reason: data.deliveryFreeReason || null };
-      }
-    }catch(e){ /* falls back to the standard fee shown above; server still recalculates authoritatively at order time */ }
+    await refreshDeliveryEstimate();
 
     const pointsField = document.getElementById("pointsPayField");
     if(checkoutRewards.balance > 0){
@@ -2379,6 +2398,7 @@
     const nationalPhone = document.getElementById("addrPhone").value.trim();
     const phoneDigits=nationalPhone.replace(/[\s()-]/g,"");
     if(!line1 || !city || !postcode){ errEl.textContent = "Fill in your delivery address"; return; }
+    if(!checkoutDelivery.available||checkoutDelivery.postcode!==postcode){await refreshDeliveryEstimate();if(!checkoutDelivery.available){errEl.textContent="Check delivery availability for your postcode.";return;}}
     if(!phoneDigits){ errEl.textContent = "A phone number is required"; return; }
     if(!/^07\d{9}$/.test(phoneDigits)){ errEl.textContent = "Enter a valid UK mobile number, such as 07123 456789"; return; }
     const phone="+44"+phoneDigits.slice(1);

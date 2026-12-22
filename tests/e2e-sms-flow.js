@@ -62,6 +62,7 @@ const SESSIONS = { usertoken: USER, othertoken: OTHER, thirdtoken: THIRD };
 
 const norm = sql => sql.replace(/\s+/g, " ").trim();
 
+let testDeliveryFee = 5.99;
 class FakePool {
   async connect() { return { query: (...a) => this.query(...a), release() {} }; }
   async query(sql, params = []) {
@@ -70,6 +71,9 @@ class FakePool {
     if (q === "COMMIT") { store.transactionSnapshot = null; return { rows: [] }; }
     if (q === "ROLLBACK") { if (store.transactionSnapshot) { store.productVariations=store.transactionSnapshot.productVariations;store.customQuantities=store.transactionSnapshot.customQuantities;store.orders=store.transactionSnapshot.orders;store.transactionSnapshot=null; } return { rows: [] }; }
     if (q.startsWith("SELECT NOW()")) return { rows: [{}] };
+    if (q.startsWith("SELECT DISTINCT z.id,z.name,z.fee FROM delivery_zones")) {
+      return { rows: params[1] === "E1" ? [{ id: 1, name: "East London", fee: testDeliveryFee }] : [] };
+    }
     if (q.startsWith("CREATE TABLE IF NOT EXISTS product_variations")) return { rows: [] };
     if (q.includes("CREATE TABLE IF NOT EXISTS sms_notifications")) { store.schemaEnsured = true; return { rows: [] }; }
     if (/^(CREATE TABLE IF NOT EXISTS newsletter_|CREATE INDEX IF NOT EXISTS newsletter_|ALTER TABLE newsletter_|CREATE UNIQUE INDEX IF NOT EXISTS orders_newsletter)/.test(q)
@@ -348,6 +352,7 @@ const twilioSig = (url, params) => crypto.createHmac("sha1", process.env.TWILIO_
 
 let passed = 0, failed = 0;
 async function step(name, fn) {
+  if (process.argv.includes("--delivery-only") && !name.startsWith("delivery zones")) return;
   try { await fn(); passed++; out("  ok  -", name); }
   catch (e) { failed++; out("  FAIL-", name, "\n       ", (e && e.message || e).toString().split("\n").slice(0, 6).join("\n        ")); }
 }
@@ -1008,6 +1013,24 @@ async function step(name, fn) {
     store.customQuantities=[];
   });
 
+  await step("delivery zones recalculate the current fee for checkout and Stripe", async () => {
+    try {
+      testDeliveryFee=4.25;
+      const estimate=await http("GET","/api/checkout/delivery-estimate?subtotal=10&postcode=E1%206AN",user);
+      assert.equal(estimate.status,200,estimate.text);
+      assert.equal(estimate.json.deliveryFee,4.25);
+      const uncovered=await http("GET","/api/checkout/delivery-estimate?subtotal=101&postcode=N1%201AA",user);
+      assert.equal(uncovered.status,400);
+      testDeliveryFee=7.50;
+      const placed=await placeOrder();
+      assert.equal(placed.status,201,placed.text);
+      const order=placed.json.order;
+      assert.equal(order.deliveryFee,7.50);
+      const sessionId=[...stripeSessions.entries()].find(([,id])=>id===order.id)[0];
+      const lines=stripeSessionOptions.get(sessionId).line_items;
+      assert.equal(lines.reduce((sum,line)=>sum+line.price_data.unit_amount*line.quantity,0),Math.round(order.amountDue*100));
+    } finally { testDeliveryFee=5.99; }
+  });
   out(`\n${passed} passed, ${failed} failed\n`);
   process.exit(failed ? 1 : 0);
 })().catch(e => { out("HARNESS ERROR:", e && e.stack || e); process.exit(2); });

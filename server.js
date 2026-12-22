@@ -29,6 +29,7 @@ const db = new Pool({
     rejectUnauthorized: false
   }
 });
+const deliveryZones = require("./delivery-zones").createDeliveryZones(db);
 
 // notifications.js, rewards.js, and flyers.js are all Postgres-backed (see
 // each file), so all three are required after `db` exists instead of
@@ -2009,28 +2010,14 @@ app.post("/api/auth/resend-verification", accountEmailRateLimit, async (req, res
 
 const REPLACEMENT_OPTIONS = new Set(["", "similar", "contact", "refund"]);
 const PAYMENT_METHODS = new Set(["card", "points"]);
-const STANDARD_DELIVERY_FEE = 5.99;
-const FREE_DELIVERY_SUBTOTAL_THRESHOLD = 100; // strictly greater than this is free
+deliveryZones.mount(app, requireAdmin);
 
 // Server-side delivery fee calculation — the only place this is ever
 // decided. Never trust a delivery fee from the browser. Used identically
 // for points and card orders (Stripe is charged whatever
 // this returns).
-async function calculateDeliveryFee(userId, subtotal) {
-  if (subtotal > FREE_DELIVERY_SUBTOTAL_THRESHOLD) {
-    return { fee: 0, reason: "Order over £100" };
-  }
-  // "First order" = no prior order from this customer that wasn't an
-  // abandoned/unpaid card checkout — an abandoned card attempt shouldn't
-  // burn the customer's one-time free-delivery offer.
-  const result = await db.query(
-    `SELECT COUNT(*)::int AS n FROM orders WHERE user_id = $1 AND status != 'awaiting_payment'`,
-    [userId]
-  );
-  if (result.rows[0].n === 0) {
-    return { fee: 0, reason: "First order" };
-  }
-  return { fee: STANDARD_DELIVERY_FEE, reason: null };
+async function calculateDeliveryFee(userId, subtotal, postcode) {
+  return deliveryZones.calculate(userId, subtotal, postcode);
 }
 
 // Read-only estimate the checkout UI calls live as the basket changes, so
@@ -2041,8 +2028,9 @@ async function calculateDeliveryFee(userId, subtotal) {
 app.get("/api/checkout/delivery-estimate", requireAuth, async (req, res) => {
   const subtotal = Math.max(0, Math.round((parseFloat(req.query.subtotal) || 0) * 100) / 100);
   try {
-    const { fee, reason } = await calculateDeliveryFee(req.user.id, subtotal);
-    res.json({ deliveryFee: fee, deliveryFreeReason: reason });
+    const { available, fee, reason, zone, error } = await calculateDeliveryFee(req.user.id, subtotal, req.query.postcode);
+    if (!available) return res.status(400).json({ available: false, error });
+    res.json({ available: true, zone, deliveryFee: fee, deliveryFreeReason: reason });
   } catch (error) {
     console.error("[orders] delivery estimate failed:", error.message);
     res.status(500).json({ error: "Could not estimate delivery fee" });
@@ -2157,7 +2145,9 @@ app.post("/api/orders", requireAuth, async (req, res) => {
   // ---- Delivery fee (server-side, authoritative — see calculateDeliveryFee) ----
   let deliveryFee, deliveryFreeReason;
   try {
-    ({ fee: deliveryFee, reason: deliveryFreeReason } = await calculateDeliveryFee(req.user.id, subtotal));
+    const delivery = await calculateDeliveryFee(req.user.id, subtotal, cleanAddress.postcode);
+    if (!delivery.available) return res.status(400).json({ error: delivery.error });
+    ({ fee: deliveryFee, reason: deliveryFreeReason } = delivery);
   } catch (error) {
     console.error("[orders] Failed to calculate delivery fee:", error.message);
     return res.status(500).json({ error: "Could not process your order — please try again" });

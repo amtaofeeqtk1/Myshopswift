@@ -59,7 +59,7 @@ function createEnv({ user = false, products = PRODUCTS, storage = new Map() } = 
     if (path === '/api/auth/me') return { user: user ? { id: 'u1', name: 'Ada', email: 'a@b.c', emailVerified: true } : null };
     if (path === '/api/orders/mine') return { orders: [] };
     if (path === '/api/rewards/me') return { balance: 10, transactions: [], howToEarn: { voucherPointsPerPound: 10 } };
-    if (path.startsWith('/api/checkout/delivery-estimate')) return { deliveryFee: 3 };
+    if (path.startsWith('/api/checkout/delivery-estimate')) return { available: true, deliveryFee: 3, zone: { name: 'East London' }, deliveryFreeReason: null };
     if (path === '/api/auth/logout') return {};
     if (path.includes('/cancel-card-checkout')) return {};
     throw new Error('stub: no fixture for ' + path);
@@ -78,9 +78,13 @@ function createEnv({ user = false, products = PRODUCTS, storage = new Map() } = 
     }
     throw new Error('stub: no apiRaw fixture for ' + p);
   };
-  const apiStub = { apiRaw, api: async (p,opts={}) => { env.calls.push(p); if (p === '/api/products' && env.catalogueRequest) return env.catalogueRequest(); if(p==='/api/orders'){env.orderPayload=JSON.parse(opts.body||'{}');return {order:{id:'order-123'}}} return fixtures(p); }, imageUrl: p => p || '', saveSession: async () => {}, clearSession: async () => {} };
-  const stubs = {
+  const apiStub = { apiRaw, api: async (p,opts={}) => { env.calls.push(p); if (p === '/api/products' && env.catalogueRequest) return env.catalogueRequest(); if(p.startsWith('/api/checkout/delivery-estimate')&&env.deliveryRequest)return env.deliveryRequest(p); if(p==='/api/orders'){env.orderPayload=JSON.parse(opts.body||'{}');return {order:{id:'order-123'}}} return fixtures(p); }, imageUrl: p => p || '', saveSession: async () => {}, clearSession: async () => {} };
+    const stubs = {
     'react-native': RN,
+    'react-native-safe-area-context': {
+      SafeAreaProvider: host('SafeAreaProvider'),
+      SafeAreaView: host('SafeAreaView')
+    },
     'expo-linking': { getInitialURL: async () => null, addEventListener: (n, cb) => { env.linkHandlers.push(cb); return { remove() {} }; } },
     'expo-web-browser': { openAuthSessionAsync: async () => ({ type: 'cancel' }) },
     'expo-constants': { __esModule: true, default: { expoConfig: { extra: { whatsappSupportNumber: '447739320205' } } } },
