@@ -1,0 +1,52 @@
+﻿.mss-wa-support {
+  position: fixed;
+  left: 18px;
+  bottom: 20px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-decoration: none;
+  font-family: 'Work Sans', sans-serif;
+}
+
+.mss-wa-label {
+  background: #fff;
+  color: #193454;
+  font-size: 13px;
+  font-weight: 700;
+  padding: 10px 13px;
+  border-radius: 18px;
+  box-shadow: 0 3px 12px rgba(16,42,67,.14);
+}
+
+.mss-wa-icon {
+  width: 52px;
+  height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  background: #168A50;
+  border: 3px solid #fff;
+  box-shadow: 0 4px 12px rgba(16,42,67,.2);
+  color: #fff;
+}
+
+.mss-wa-icon svg {
+  width: 25px;
+  height: 25px;
+  fill: currentColor;
+}
+
+.mss-wa-support:focus-visible {
+  outline: 2px solid #FF6B00;
+  outline-offset: 4px;
+}
+
+@media (max-width: 640px) {
+  .mss-wa-support {
+    left: 12px;
+    bottom: 14px;
+  }
+}
